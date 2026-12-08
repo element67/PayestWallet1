@@ -1,6 +1,6 @@
 /**
  * Supported wallet networks and the verified asset catalog. Contract addresses come from the generated
- * onchain-facts registry, never from memory. Only TESTNETS are enabled in this build.
+ * onchain-facts registry, never from memory. Mainnet networks are enabled in this build.
  */
 import { getChain } from '../../src/onchain-facts'
 import { all } from '../db'
@@ -32,25 +32,26 @@ const evm = (id: string, chainId: number, final: number, faucet?: string): Netwo
   return {
     id, name: c.name, family: 'evm', chainId, nativeSymbol: c.nativeCurrency.symbol, nativeDecimals: c.nativeCurrency.decimals,
     finalConfirmations: final, explorerTx: (h) => `${c.explorerBase}/tx/${h}`, explorerAddress: (a) => `${c.explorerBase}/address/${a}`,
-    canSend: true, faucet, scanNative: id !== 'arc-testnet' && id !== 'arbitrum-sepolia',
+    canSend: true, faucet, scanNative: id !== 'arc' && id !== 'arbitrum',
   }
 }
 
 export const NETWORKS: NetworkDef[] = [
-  evm('arc-testnet', 5042002, 2, 'Use the "Get test USDC" button in the Arc Studio sidebar'),
-  evm('ethereum-sepolia', 11155111, 6),
-  evm('base-sepolia', 84532, 6),
-  evm('arbitrum-sepolia', 421614, 20),
-  evm('optimism-sepolia', 11155420, 6),
-  evm('polygon-amoy', 80002, 12),
+  evm('arc', 5042, 2),
+  evm('ethereum', 1, 12),
+  evm('base', 8453, 12),
+  evm('arbitrum', 42161, 20),
+  evm('optimism', 10, 12),
+  evm('polygon', 137, 32),
+  evm('bnb', 56, 15),
   {
-    id: 'solana-devnet', name: 'Solana Devnet', family: 'solana', nativeSymbol: 'SOL', nativeDecimals: 9, finalConfirmations: 1,
-    explorerTx: (h) => `https://explorer.solana.com/tx/${h}?cluster=devnet`, explorerAddress: (a) => `https://explorer.solana.com/address/${a}?cluster=devnet`,
+    id: 'solana', name: 'Solana', family: 'solana', nativeSymbol: 'SOL', nativeDecimals: 9, finalConfirmations: 1,
+    explorerTx: (h) => `https://explorer.solana.com/tx/${h}`, explorerAddress: (a) => `https://explorer.solana.com/address/${a}`,
     canSend: false, sendNote: 'Receiving and balances are live. Sending from Solana needs a signing adapter that is not enabled in this build.',
   },
   {
-    id: 'bitcoin-testnet', name: 'Bitcoin Testnet4', family: 'bitcoin', nativeSymbol: 'BTC', nativeDecimals: 8, finalConfirmations: 3,
-    explorerTx: (h) => `https://mempool.space/testnet4/tx/${h}`, explorerAddress: (a) => `https://mempool.space/testnet4/address/${a}`,
+    id: 'bitcoin', name: 'Bitcoin', family: 'bitcoin', nativeSymbol: 'BTC', nativeDecimals: 8, finalConfirmations: 3,
+    explorerTx: (h) => `https://mempool.space/tx/${h}`, explorerAddress: (a) => `https://mempool.space/address/${a}`,
     canSend: false, sendNote: 'Receiving and balances are live. Sending Bitcoin needs a UTXO signing adapter that is not enabled in this build.',
   },
 ]
@@ -58,7 +59,7 @@ export const NETWORKS: NetworkDef[] = [
 export const getNetwork = (id: string) => NETWORKS.find((n) => n.id === id)
 
 export interface AssetDef {
-  key: string // e.g. "USDC@arc-testnet"
+  key: string // e.g. "USDC@arc"
   symbol: string
   name: string
   network: string
@@ -70,13 +71,13 @@ export interface AssetDef {
 }
 
 /**
- * The wallet's asset catalog is the ACTIVE, VERIFIED testnet deployments in the token registry (database).
+ * The wallet's asset catalog is the ACTIVE, VERIFIED mainnet deployments in the token registry (database).
  * The array is refreshed in place whenever the registry changes, so every importer always sees the current list.
  */
 export const ASSETS: AssetDef[] = []
 export const getAssetDef = (key: string) => ASSETS.find((a) => a.key === key)
 
-/** Registry tokens that are enabled but have no active testnet deployment in this wallet. Shown honestly, never with a balance. */
+/** Registry tokens that are enabled but have no active mainnet deployment in this wallet. Shown honestly, never with a balance. */
 export const UNAVAILABLE: Array<{ symbol: string; name: string; reason: string }> = []
 
 export async function refreshAssets() {
@@ -84,17 +85,17 @@ export async function refreshAssets() {
   const rows = (await all<{ symbol: string; name: string; logo: string; network_id: string; contract: string | null; decimals: number }>(
     `SELECT t.symbol, t.name, t.logo, tn.network_id, tn.contract, tn.decimals
        FROM token_networks tn JOIN tokens t ON t.symbol = tn.symbol
-      WHERE t.is_active=1 AND tn.is_active=1 AND tn.verified=1 AND tn.is_testnet=1 ORDER BY t.sort, tn.id`,
+      WHERE t.is_active=1 AND tn.is_active=1 AND tn.verified=1 AND tn.is_testnet=0 ORDER BY t.sort, tn.id`,
   )).filter((r) => ids.has(r.network_id))
   const next: AssetDef[] = rows.map((r) => ({
     key: `${r.symbol}@${r.network_id}`, symbol: r.symbol, name: r.name, network: r.network_id, kind: r.contract ? 'token' : 'native',
     contract: r.contract ?? undefined, decimals: r.decimals, logo: r.logo,
-    info: `${r.name} on ${getNetwork(r.network_id)?.name ?? r.network_id}. Testnet asset with no market value. ${r.contract ? 'Contract verified on-chain.' : 'Native asset of the chain.'}`,
+    info: `${r.name} on ${getNetwork(r.network_id)?.name ?? r.network_id}. ${r.contract ? 'Contract verified on-chain.' : 'Native asset of the chain.'}`,
   }))
   ASSETS.splice(0, ASSETS.length, ...next)
   const have = new Set(next.map((a) => a.symbol))
   const missing = (await all<{ symbol: string; name: string }>('SELECT symbol, name FROM tokens WHERE is_active=1 ORDER BY sort')).filter((t) => !have.has(t.symbol))
-  UNAVAILABLE.splice(0, UNAVAILABLE.length, ...missing.map((t) => ({ symbol: t.symbol, name: t.name, reason: 'No verified testnet contract is registered, so it cannot be listed without risking a fake token.' })))
+  UNAVAILABLE.splice(0, UNAVAILABLE.length, ...missing.map((t) => ({ symbol: t.symbol, name: t.name, reason: 'No verified mainnet contract is registered, so it cannot be listed without risking a fake token.' })))
 }
 
 /** All verified token contracts per network, lowercased. Anything else sent to a wallet is "unverified". */

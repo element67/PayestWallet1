@@ -20,4 +20,4 @@ export const useTokenList = () =>
 
 /** The signed-in user's own balances. On-chain and exchange figures stay separate. */
 export const useTokenBalances = (enabled = true) =>
-  useQuery({ queryKey: ['token-balances'], enabled, queryFn: () => api<{ balances: TokenBalance[]; asOf: number }>('/api/tokens/balances').then((r) => r.balances), refetchInterval: 10_000, staleTime: 5_000 })
+  useQuery({ queryKey: ['token-balances'], enabled, queryFn: () => api<{ balances: TokenBalance[]; asOf: number }>('/api/tokens/balances').then((r) => r.balances), refetchInterval: 30_000, staleTime: 15_000, refetchIntervalInBackground: false })

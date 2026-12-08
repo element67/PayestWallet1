@@ -1,0 +1,29 @@
+services:
+  migrate:
+    build: .
+    env_file:
+      - .env
+    command: ["bun", "run", "db:migrate"]
+    restart: "no"
+
+  web:
+    build: .
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-5173}:5173"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["bun", "run", "start"]
+    restart: unless-stopped
+
+  worker:
+    build: .
+    env_file:
+      - .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["bun", "run", "worker"]
+    restart: unless-stopped

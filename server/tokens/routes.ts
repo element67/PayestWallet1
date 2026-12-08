@@ -27,17 +27,17 @@ route('GET', '/api/tokens/balances', 'user', async (c) => {
   return { balances: await userTokenBalances(c.user.id), asOf: Date.now() }
 }, [40, 60_000])
 
-/* ---------------- founder only ---------------- */
+/* ---------------- staff / admin ---------------- */
 
-route('GET', '/api/admin/tokens', 'founder', async () => ({ tokens: await adminTokens(), networks: await listNetworks(true) }), [60, 60_000])
+route('GET', '/api/admin/tokens', 'support', async () => ({ tokens: await adminTokens(), networks: await listNetworks(true) }), [60, 60_000])
 
-route('POST', '/api/admin/tokens', 'founder', async (c) => {
+route('POST', '/api/admin/tokens', 'admin', async (c) => {
   const b = body(c, z.object({ symbol, name: z.string().trim().min(2).max(40), decimals: z.number().int().min(0).max(36), logo: z.string().trim().max(40).optional(), popular: z.boolean().optional() }))
   await addToken(c.user.id, b)
   return { ok: true }
 }, [15, 60_000])
 
-route('PATCH', '/api/admin/tokens/:symbol', 'founder', async (c) => {
+route('PATCH', '/api/admin/tokens/:symbol', 'admin', async (c) => {
   const sym = symbol.parse(c.params.symbol)
   const b = body(c, z.object({ active: z.boolean().optional(), popular: z.boolean().optional(), name: z.string().trim().min(2).max(40).optional(), logo: z.string().trim().max(40).optional() }))
   if (b.active !== undefined) await setTokenActive(c.user.id, sym, b.active)
@@ -45,13 +45,13 @@ route('PATCH', '/api/admin/tokens/:symbol', 'founder', async (c) => {
   return { ok: true }
 }, [30, 60_000])
 
-route('POST', '/api/admin/tokens/:symbol/networks', 'founder', async (c) => {
+route('POST', '/api/admin/tokens/:symbol/networks', 'admin', async (c) => {
   const b = body(c, z.object({ networkId, contract: z.string().trim().max(42).nullable().optional() }))
   await addDeployment(c.user.id, { symbol: symbol.parse(c.params.symbol), networkId: b.networkId, contract: b.contract ?? null })
   return { ok: true }
 }, [15, 60_000])
 
-route('PATCH', '/api/admin/tokens/:symbol/networks/:networkId', 'founder', async (c) => {
+route('PATCH', '/api/admin/tokens/:symbol/networks/:networkId', 'admin', async (c) => {
   const b = body(c, z.object({ active: z.boolean() }))
   await setDeploymentActive(c.user.id, symbol.parse(c.params.symbol), networkId.parse(c.params.networkId), b.active)
   return { ok: true }

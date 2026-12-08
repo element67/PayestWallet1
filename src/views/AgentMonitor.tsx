@@ -18,7 +18,7 @@ interface Metrics {
 const reasons = (s: string) => JSON.parse(s) as string[]
 
 export function AgentMonitor() {
-  const { data: m } = useQuery({ queryKey: ['agent'], queryFn: () => api<Metrics>('/api/admin/agent'), refetchInterval: 2000 })
+  const { data: m } = useQuery({ queryKey: ['agent'], queryFn: () => api<Metrics>('/api/admin/agent'), refetchInterval: 20_000, refetchIntervalInBackground: false })
   if (!m) return <PanelSkeleton label="Loading agent status" />
   const verdictKind = (v: string) => (v === 'genuine' ? 'good' : v === 'fake_token' ? 'bad' : 'warn')
 
@@ -35,7 +35,7 @@ export function AgentMonitor() {
                 <div className="text-xs text-subtle">Rule-based risk engine. Holds no keys. Requests actions that the payout engine re-checks.</div>
               </div>
             </div>
-            <div className="flex items-center gap-2 text-xs text-subtle"><Radio size={14} className="text-success" /> refreshing every 2s · queue {m.queue.queued} queued, {m.queue.dead} dead</div>
+            <div className="flex items-center gap-2 text-xs text-subtle"><Radio size={14} className="text-success" /> refreshing every 20s · queue {m.queue.queued} queued, {m.queue.dead} dead</div>
           </div>
           <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
             <Stat label="Monitoring now" value={m.monitoring} />

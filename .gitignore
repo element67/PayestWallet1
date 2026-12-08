@@ -9,3 +9,10 @@ recovery-audit.log
 .next
 next-env.d.ts
 !.env.example
+**/CONTEXT.md
+*.jsonl
+contracts/out/
+contracts/cache/
+arc-studio-plans/
+.turbo/
+coverage/

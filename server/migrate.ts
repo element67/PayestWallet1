@@ -1,24 +1,27 @@
-/** Applies the numbered SQL files in supabase/migrations once each, in order, under an advisory lock. Safe to run repeatedly. */
+/** Applies the native libSQL migration files in db/migrations once each, in order. Safe to run repeatedly. */
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import type { Sql } from 'postgres'
+import type { Client } from '@libsql/client'
 
-const MIGRATION_LOCK = 727_000
+async function ensureLegacyColumns(client: Client): Promise<void> {
+  const sessionCols = await client.execute('PRAGMA table_info(sessions)')
+  if (sessionCols.rows.length > 0 && !sessionCols.rows.some((r) => String(r.name) === 'auth_method')) {
+    await client.execute("ALTER TABLE sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'password'")
+  }
+}
 
-export async function applyMigrations(sql: Sql): Promise<string[]> {
-  const dir = path.join(process.cwd(), 'supabase', 'migrations')
+export async function applyMigrations(client: Client): Promise<string[]> {
+  const dir = path.join(process.cwd(), 'db', 'migrations')
   const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
+  await client.execute('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+  const done = new Set((await client.execute('SELECT name FROM schema_migrations')).rows.map((r) => String(r.name)))
   const applied: string[] = []
-  await sql.begin(async (t) => {
-    await t.unsafe(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK})`)
-    await t.unsafe('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)')
-    const done = new Set((await t.unsafe('SELECT name FROM schema_migrations')).map((r) => String(r.name)))
-    for (const f of files) {
-      if (done.has(f)) continue
-      await t.unsafe(readFileSync(path.join(dir, f), 'utf8'))
-      await t.unsafe('INSERT INTO schema_migrations(name, applied_at) VALUES ($1, $2)', [f, Date.now()])
-      applied.push(f)
-    }
-  })
+  for (const f of files) {
+    if (done.has(f)) continue
+    await client.executeMultiple(readFileSync(path.join(dir, f), 'utf8'))
+    await client.execute({ sql: 'INSERT INTO schema_migrations(name, applied_at) VALUES (?, ?)', args: [f, Date.now()] })
+    applied.push(f)
+  }
+  await ensureLegacyColumns(client)
   return applied
 }

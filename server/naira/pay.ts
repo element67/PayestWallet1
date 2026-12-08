@@ -1,5 +1,5 @@
 /**
- * Payment engine shared by bank transfers, bills, flights and shopping:
+ * Payment engine for Naira bank transfers:
  *   validate -> PIN -> limits/fraud -> reserve funds (ledger move to the holding account) -> provider -> settle or reverse.
  * Funds are reserved atomically with the transaction record. If the provider fails, a compensating ledger move
  * returns the money and the transaction is marked failed. Nothing is reported successful before the provider confirms.
@@ -12,10 +12,9 @@ import { InsufficientFunds, SYS, move } from '../ledger'
 import { fromUnits } from '../money'
 import { enqueue, registerJob } from '../queue'
 import { assertOperational, assertWithinDailyLimit, assessMovement, verifyPin } from './wallet'
-import { releaseHolds } from './inventory'
 import { createTxn, findByIdem, getTxn, patchTxn, txnView, type TxnRow } from './txns'
 
-export type PayType = 'bank_transfer' | 'bill' | 'flight' | 'shopping'
+export type PayType = 'bank_transfer'
 
 export interface FulfillResult {
   ok: boolean
@@ -28,8 +27,8 @@ type Fulfiller = (txn: TxnRow, meta: Record<string, unknown>) => FulfillResult |
 const fulfillers = new Map<PayType, Fulfiller>()
 export const registerFulfiller = (type: PayType, f: Fulfiller) => fulfillers.set(type, f)
 
-/** Where settled money goes: the bank settlement account for transfers, bill payables for everything else. */
-export const destinationAccount = (type: string) => (type === 'bank_transfer' ? SYS.bank : SYS.bills)
+/** Where settled money goes: the bank settlement account. */
+export const destinationAccount = (_type?: string) => SYS.bank
 
 export interface PayRequest {
   user: User
@@ -42,7 +41,7 @@ export interface PayRequest {
   counterparty?: string
   note?: string
   meta: Record<string, unknown>
-  /** Runs inside the same database transaction as the reservation (create bills_orders rows etc). */
+  /** Runs inside the same database transaction as the reservation. */
   onCreate?: (txn: TxnRow) => void | Promise<void>
 }
 
@@ -121,7 +120,6 @@ export async function settle(txnId: string) {
       await patchTxn(t.id, { status: 'success', meta: { ...(result.meta ?? {}), providerRef: result.providerRef } })
       const cpKey = (JSON.parse(t.meta) as Record<string, unknown>).cpKey
       if (typeof cpKey === 'string') await markPaid(t.user_id, cpKey)
-      await run("UPDATE bills_orders SET status='success', provider_ref=?, token=?, updated_at=? WHERE transaction_id=?", result.providerRef ?? null, (result.meta?.token as string | undefined) ?? null, now(), t.id)
     })
     await notify(t.user_id, 'payout', `${t.title} successful`, `Reference ${t.reference}. NGN ${fromUnits(amount, 2)}.`)
     return
@@ -134,9 +132,7 @@ export async function reverseReservation(t: TxnRow, reason: string) {
   const total = BigInt(t.amount_kobo) + BigInt(t.fee_kobo)
   await tx(async () => {
     await move({ from: SYS.holding, to: t.user_id, asset: 'NGN', amount: total, reason: `reversal: ${t.title}`, idem: `txn:${t.id}:reverse` })
-    await releaseHolds(t.id)
     await patchTxn(t.id, { status: 'failed', failureReason: reason, reversed: true, meta: { refunded: true } })
-    await run("UPDATE bills_orders SET status='failed', updated_at=? WHERE transaction_id=?", now(), t.id)
   })
   await audit(null, 'payment.reversed', t.reference, undefined, { reason, total: total.toString() })
   await notify(t.user_id, 'security', `${t.title} failed`, `${reason} NGN ${fromUnits(total, 2)} was returned to your wallet.`)

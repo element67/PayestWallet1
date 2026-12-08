@@ -9,9 +9,10 @@ import { mainnetIntegrationsEnabled } from './config'
 import { achswap } from './providers/achswap'
 import { circle } from './providers/circle'
 import { lifi } from './providers/lifi'
+import { findUniNetwork, uniswap } from './providers/uniswap'
 import type { Mode, Provider, ProviderId, ProviderQuote, TradeRequest, Who } from './types'
 
-export const PROVIDERS: Record<ProviderId, Provider> = { circle, lifi, achswap }
+export const PROVIDERS: Record<ProviderId, Provider> = { circle, lifi, achswap, uniswap }
 const STABLES = new Set(['USDC', 'EURC', 'CIRBTC', 'USDT', 'USDE', 'DAI', 'PYUSD'])
 const isArc = (id: string) => id === 'arc' || id === 'arc-testnet'
 export const QUOTE_TIMEOUT_MS = 15_000
@@ -20,7 +21,8 @@ export const QUOTE_TIMEOUT_MS = 15_000
 export function preference(req: TradeRequest): ProviderId[] {
   if (req.kind === 'bridge') return req.tokenIn.symbol === 'USDC' || req.tokenIn.symbol === 'EURC' ? ['circle', 'lifi'] : ['lifi']
   if (isArc(req.from.id)) return STABLES.has(req.tokenIn.symbol) && STABLES.has(req.tokenOut.symbol) ? ['circle', 'achswap'] : ['achswap', 'circle']
-  return ['lifi']
+  if (findUniNetwork(req.from.id)) return ['uniswap', 'lifi', 'circle']
+  return ['lifi', 'circle']
 }
 
 export interface Skipped { provider: ProviderId; name: string; reason: string }
@@ -55,8 +57,13 @@ export function pickBest(req: TradeRequest, quotes: ProviderQuote[]) {
   return { best, alternatives: rest.sort((a, b) => (b.amountOutRaw > a.amountOutRaw ? 1 : b.amountOutRaw < a.amountOutRaw ? -1 : 0)) }
 }
 
-/** The providers allowed to run a request. While the mainnet-integrations flag is off, swaps are off for every provider here and LI.FI and AchSwap are off for bridges too. */
+/**
+ * The providers allowed to run a request. With ENABLE_MAINNET_INTEGRATIONS enabled (default), all providers are active;
+ * when explicitly set to "false", Circle handles bridging and Uniswap v3 handles swaps only.
+ */
 export function activeProviders(req: TradeRequest): Provider[] {
   if (mainnetIntegrationsEnabled()) return Object.values(PROVIDERS)
-  return Object.values(PROVIDERS).filter((p) => req.kind === 'bridge' && p.id === 'circle')
+  return Object.values(PROVIDERS).filter(
+    (p) => (req.kind === 'bridge' && p.id === 'circle') || (req.kind === 'swap' && p.id === 'uniswap'),
+  )
 }

@@ -9,6 +9,7 @@ interface Settings {
   feeBps: number; quoteTtlSec: number; riskBlockScore: number; riskReviewScore: number; confirmationsRequired: number; orderExpiryMin: number
   instantPayoutsEnabled: boolean; platformPaused: boolean; instantLimitNgn: string; dailyLimitTier1Ngn: string; dailyLimitTier2Ngn: string; dailyWithdrawLimitNgn: string; vaultAddressArc: string; vaultAddressSolana: string; vaultAddressBitcoin: string
   holdsEnabled: boolean; holdHoursTier2: number; holdHoursDefault: number; holdThresholdNgn: string
+  supportAiUrl: string; supportTelegramUrl: string; supportEmail: string
 }
 
 function Form({ initial }: { initial: Settings }) {
@@ -21,6 +22,7 @@ function Form({ initial }: { initial: Settings }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-settings'] })
       void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries({ queryKey: ['support'] })
       toast.success('Settings saved and audit-logged')
     },
     onError: (e) => toast.error(e.message),
@@ -57,10 +59,17 @@ function Form({ initial }: { initial: Settings }) {
         <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-danger"><input type="checkbox" className="size-4" checked={s.platformPaused} onChange={(e) => setS({ ...s, platformPaused: e.target.checked })} /> Pause all trading (kill switch)</label>
       </Card>
       <Card className="space-y-3 p-5">
-        <h2 className="display text-lg font-semibold">Arc Testnet vault</h2>
+        <h2 className="display text-lg font-semibold">Arc Mainnet vault</h2>
         <Field label="Vault address (watch only)" className="mono !text-xs" value={s.vaultAddressArc} onChange={(e) => setS({ ...s, vaultAddressArc: e.target.value.trim() })} placeholder="0x..." hint="The agent watches USDC transfers to this address. Use an address you control. No private key is ever entered here." />
-        <Field label="Solana vault address (watch only)" className="mono !text-xs" value={s.vaultAddressSolana ?? ''} onChange={(e) => setS({ ...s, vaultAddressSolana: e.target.value.trim() })} placeholder="Solana public address" hint="Public address only, never a private key. Solana deposits are not detected automatically yet, so orders on Solana stay in sandbox mode." />
-        <Field label="Bitcoin vault address (watch only)" className="mono !text-xs" value={s.vaultAddressBitcoin ?? ''} onChange={(e) => setS({ ...s, vaultAddressBitcoin: e.target.value.trim() })} placeholder="bc1... or tb1..." hint="Public address only, never a private key. Bitcoin deposits are not detected automatically yet. This app runs on Bitcoin testnet, so use a testnet address (tb1...) for testing." />
+        <Field label="Solana vault address (watch only)" className="mono !text-xs" value={s.vaultAddressSolana ?? ''} onChange={(e) => setS({ ...s, vaultAddressSolana: e.target.value.trim() })} placeholder="Solana public address" hint="Public address only, never a private key. Solana deposits are not detected automatically yet, so orders on Solana use manual/simulated settlement." />
+        <Field label="Bitcoin vault address (watch only)" className="mono !text-xs" value={s.vaultAddressBitcoin ?? ''} onChange={(e) => setS({ ...s, vaultAddressBitcoin: e.target.value.trim() })} placeholder="bc1..." hint="Public address only, never a private key. Bitcoin deposits are not detected automatically yet. Use a Bitcoin mainnet address (bc1..., 1..., or 3...)." />
+      </Card>
+      <Card className="space-y-3 p-5">
+        <h2 className="display text-lg font-semibold">Support channels</h2>
+        <p className="text-sm text-subtle">Links shown on the customer Help &amp; Support screen. Leave a field blank to hide that channel.</p>
+        <Field label="AI support URL" type="url" value={s.supportAiUrl ?? ''} onChange={(e) => setS({ ...s, supportAiUrl: e.target.value })} placeholder="https://support.example.com" hint="Must be an https:// address with no embedded credentials." />
+        <Field label="Telegram community URL" type="url" value={s.supportTelegramUrl ?? ''} onChange={(e) => setS({ ...s, supportTelegramUrl: e.target.value })} placeholder="https://t.me/yourcommunity" hint="Must be an https:// link on t.me, telegram.me, or telegram.org." />
+        <Field label="Support email" type="email" value={s.supportEmail ?? ''} onChange={(e) => setS({ ...s, supportEmail: e.target.value })} placeholder="support@example.com" hint="Customers can tap this address to email support." />
       </Card>
       <Button className="lg:col-span-2" onClick={() => save.mutate()} loading={save.isPending}>Save all settings</Button>
     </div>

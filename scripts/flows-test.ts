@@ -5,7 +5,7 @@
  *
  *   API=http://127.0.0.1:3002 bun scripts/flows-test.ts
  *
- * Needs an API started with DEV_PREVIEW=true (use a throwaway schema: DB_SCHEMA=e2e DEV_PREVIEW=true PORT=3002 bun server/index.ts).
+ * Needs an API started with DEV_PREVIEW=true (point it at a throwaway Turso database: DEV_PREVIEW=true PORT=3002 bun server/index.ts).
  * It creates its own customers and funds them with audited sandbox test credits.
  */
 const base = process.env.API ?? 'http://127.0.0.1:3002'

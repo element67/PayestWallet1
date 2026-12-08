@@ -49,7 +49,8 @@ export async function verifyWebhook(rawBody: string, header: string | null): Pro
 /** Sandbox provider posts its own signed webhook back to this server, like a real provider would. */
 async function deliver(event: PaymentEvent) {
   const body = JSON.stringify(event)
-  await fetch(`http://127.0.0.1:${CONFIG.port}/webhooks/payments`, {
+  const port = Number(process.env.WEB_PORT ?? CONFIG.port)
+  await fetch(`http://127.0.0.1:${port}/api/webhooks/payments`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-signature': signWebhook(body, event.ts) },
     body,

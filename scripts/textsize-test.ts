@@ -20,16 +20,16 @@ ok('PUT needs sign-in', (await call('/api/settings/text-size', undefined, 'PUT',
 
 // a user with no saved setting is created with the default (medium)
 const uid = ((await sql.unsafe("select id from users where email like 'preview-user%' limit 1")) as unknown as { id: string }[])[0].id
-await sql.unsafe('delete from user_settings where user_id=$1', [uid])
+await sql.unsafe('delete from user_settings where user_id=?', [uid])
 const first = await call('/api/settings/text-size', A)
 ok('no saved setting: defaults to medium', first.s === 200 && first.d.textScale === 'medium', JSON.stringify(first.d))
-const row = (((await sql.unsafe('select theme_id, text_scale from user_settings where user_id=$1', [uid])) as unknown as { theme_id: string; text_scale: string }[])[0]) ?? null
+const row = (((await sql.unsafe('select theme_id, text_scale from user_settings where user_id=?', [uid])) as unknown as { theme_id: string; text_scale: string }[])[0]) ?? null
 ok('the default row was created in user_settings', row?.text_scale === 'medium' && row?.theme_id === 'midnight-cobalt', JSON.stringify(row))
 
 for (const id of ['small', 'medium', 'large', 'xlarge']) {
   const r = await call('/api/settings/text-size', A, 'PUT', { textScale: id })
   const g = await call('/api/settings/text-size', A)
-  const stored = ((await sql.unsafe('select text_scale from user_settings where user_id=$1', [uid])) as unknown as { text_scale: string }[])[0].text_scale
+  const stored = ((await sql.unsafe('select text_scale from user_settings where user_id=?', [uid])) as unknown as { text_scale: string }[])[0].text_scale
   ok(`"${id}" saves, reads back and is in the database`, r.s === 200 && g.d.textScale === id && stored === id)
 }
 for (const bad of ['huge', '', 'LARGE', 'large ', 150, null, ['large'], "xlarge'; drop table user_settings;--"]) {

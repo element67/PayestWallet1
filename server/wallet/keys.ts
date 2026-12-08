@@ -10,12 +10,12 @@ import { sha512 } from '@noble/hashes/sha2.js'
 import { base58 } from '@scure/base'
 import { HDKey } from '@scure/bip32'
 import { mnemonicToSeedSync } from '@scure/bip39'
-import { p2wpkh, TEST_NETWORK } from '@scure/btc-signer'
+import { NETWORK, p2wpkh } from '@scure/btc-signer'
 import { english, generateMnemonic, mnemonicToAccount, type HDAccount } from 'viem/accounts'
 import { CONFIG } from '../config'
 import { all, audit, get, now, run, uid, tx } from '../db'
 
-export const PATHS = { evm: "m/44'/60'/0'/0/0", solana: "m/44'/501'/0'/0'", bitcoin: "m/84'/1'/0'/0/0" } as const
+export const PATHS = { evm: "m/44'/60'/0'/0/0", solana: "m/44'/501'/0'/0'", bitcoin: "m/84'/0'/0'/0/0" } as const
 
 const KEY_VERSION = 1
 
@@ -27,12 +27,25 @@ function wrap(plain: string, aad: string): string {
   return `v${KEY_VERSION}.${[iv, c.getAuthTag(), ct].map((b) => b.toString('base64url')).join('.')}`
 }
 
-export function unwrap(blob: string, aad: string): string {
-  const [, iv, tag, ct] = blob.split('.')
-  const d = createDecipheriv('aes-256-gcm', CONFIG.walletMasterKey, Buffer.from(iv, 'base64url'))
+function decryptWrapped(key: Buffer, iv: string, tag: string, ct: string, aad: string): string {
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'))
   d.setAAD(Buffer.from(aad))
   d.setAuthTag(Buffer.from(tag, 'base64url'))
   return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8')
+}
+
+export function unwrap(blob: string, aad: string): string {
+  const parts = blob.split('.')
+  if (parts.length !== 4 || (parts[0] !== 'v1' && parts[0] !== 'v2')) {
+    throw new Error('Invalid wrapped wallet key format')
+  }
+  const [, iv, tag, ct] = parts
+  try {
+    return decryptWrapped(CONFIG.walletMasterKey, iv, tag, ct, aad)
+  } catch (err) {
+    if (!CONFIG.walletMasterKeyPrev) throw err
+    return decryptWrapped(CONFIG.walletMasterKeyPrev, iv, tag, ct, aad)
+  }
 }
 
 /** SLIP-0010 ed25519 derivation (hardened-only), the scheme Solana wallets use. */
@@ -58,7 +71,7 @@ export function deriveAddresses(mnemonic: string) {
   const solana = base58.encode(ed25519.getPublicKey(slip10Ed25519(seed, PATHS.solana)))
   const btcKey = HDKey.fromMasterSeed(seed).derive(PATHS.bitcoin)
   if (!btcKey.publicKey) throw new Error('Bitcoin key derivation failed')
-  const bitcoin = p2wpkh(btcKey.publicKey, TEST_NETWORK).address
+  const bitcoin = p2wpkh(btcKey.publicKey, NETWORK).address
   if (!bitcoin) throw new Error('Bitcoin address derivation failed')
   return { evm, solana, bitcoin }
 }
@@ -73,7 +86,7 @@ export async function getAddresses(userId: string): Promise<WalletAddresses | nu
   return { evm: m.evm, solana: m.solana, bitcoin: m.bitcoin }
 }
 
-/** Creates the user's wallet on first use. Real BIP-39 entropy; testnet networks only. */
+/** Creates the user's wallet on first use. Real BIP-39 entropy; mainnet networks. */
 export async function ensureWallet(userId: string): Promise<WalletAddresses> {
   const existing = await getAddresses(userId)
   if (existing) return existing
@@ -82,12 +95,12 @@ export async function ensureWallet(userId: string): Promise<WalletAddresses> {
   const walletId = uid('wal')
   try {
     await tx(async () => {
-      await run('INSERT INTO wallets(id,user_id,mnemonic_enc,key_version,environment,created_at) VALUES (?,?,?,?,?,?)', walletId, userId, wrap(mnemonic, userId), KEY_VERSION, 'testnet', now())
+      await run('INSERT INTO wallets(id,user_id,mnemonic_enc,key_version,environment,created_at) VALUES (?,?,?,?,?,?)', walletId, userId, wrap(mnemonic, userId), KEY_VERSION, 'mainnet', now())
       for (const [family, address] of Object.entries(addrs)) {
         await run('INSERT INTO wallet_addresses(id,wallet_id,family,derivation_path,address,created_at) VALUES (?,?,?,?,?,?)', uid('wad'), walletId, family, PATHS[family as keyof typeof PATHS], address, now())
       }
     })
-    await audit(userId, 'wallet.create', walletId, undefined, { environment: 'testnet', families: Object.keys(addrs) })
+    await audit(userId, 'wallet.create', walletId, undefined, { environment: 'mainnet', families: Object.keys(addrs) })
   } catch {
     // Lost a creation race: the other request's wallet is the one that persisted.
   }

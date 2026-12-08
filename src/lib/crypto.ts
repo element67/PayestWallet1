@@ -25,13 +25,14 @@ export interface SendPreview {
 }
 
 export const useCrypto = () =>
-  useQuery({ queryKey: ['crypto'], queryFn: () => api<CryptoOverview>('/api/crypto/overview'), refetchInterval: 5000, staleTime: 3000 })
+  useQuery({ queryKey: ['crypto'], queryFn: () => api<CryptoOverview>('/api/crypto/overview'), refetchInterval: 25_000, staleTime: 10_000, refetchIntervalInBackground: false })
 
 export const useCryptoTxs = (type?: string, asset?: string) =>
   useQuery({
     queryKey: ['crypto-txs', type ?? '', asset ?? ''],
     queryFn: () => api<{ txs: CryptoTx[] }>(`/api/crypto/txs?${new URLSearchParams({ ...(type ? { type } : {}), ...(asset ? { asset } : {}) })}`).then((r) => r.txs),
-    refetchInterval: 3000,
+    refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
   })
 
 export const statusTone = (s: string): 'good' | 'bad' | 'warn' | 'info' =>

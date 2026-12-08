@@ -1,18 +1,19 @@
 /**
- * Double-entry ledger. Entries are immutable (database triggers reject UPDATE and DELETE).
+ * Double-entry immutable ledger. Database triggers reject UPDATE and DELETE on `ledger_entries`.
  * Every movement writes balanced entries that share a txn_id and sum to zero per asset, so money is never
- * created or destroyed. The `balances` table is a derived cache that is updated in the same database
- * transaction as the entries, and `verifyLedger()` recomputes it from the entries.
+ * created or destroyed. Every confirmed entry records the exact BigInt running `balance_after` computed inside
+ * the serialized write transaction, allowing O(1) balance reads via `idx_ledger_owner`, while `verifyLedger()`
+ * performs a full scan confirming every transaction nets to zero and every running `balance_after` matches the sum.
  * Owners: a user id, 'house' (platform liquidity) or a 'sys:*' account.
  */
-import { all, get, now, run, uid, tx } from './db'
+import { all, get, now, run, tx, uid } from './db'
 
 export const SYS = {
   suspense: 'sys:suspense', // counter-account for legacy single-sided postings
   holding: 'sys:holding', // funds reserved while a provider call is in flight
   fees: 'sys:fees', // platform fee revenue
   bank: 'sys:bank-settlement', // paid out to banks (sandbox)
-  bills: 'sys:bill-payables', // paid to bill providers (sandbox)
+  bills: 'sys:bill-payables', // legacy bill-payment counter-account (sandbox)
   external: 'sys:external', // sandbox inbound bank money
   adjustments: 'sys:adjustments', // audited founder adjustments
   mint: 'sys:sandbox-mint', // sandbox starter and top-up funds
@@ -26,14 +27,39 @@ export class InsufficientFunds extends Error {
   }
 }
 
-/**
- * A balance is never stored or edited: it is the sum of the account's CONFIRMED ledger entries, read straight from
- * the immutable ledger. Nothing can change a balance without writing a ledger entry.
- */
+export interface LedgerCheckResult {
+  ok: boolean
+  entries: number
+  unbalanced: { txn_id: string; asset: string; net: string }[]
+  mismatched: { owner: string; asset: string; computed: string; cached: string }[]
+  checkedAt: number
+}
+
+let cachedLedgerCheck: LedgerCheckResult | null = null
+
+export function getCachedLedgerCheck(): LedgerCheckResult | null {
+  return cachedLedgerCheck
+}
+
+export function setCachedLedgerCheck(result: LedgerCheckResult | null): void {
+  cachedLedgerCheck = result
+}
+
+function add(rows: { delta: string }[]): bigint {
+  // Sum in the process. Token amounts are exact integers that do not fit in a 64-bit SQL SUM.
+  let total = 0n
+  for (const r of rows) total += BigInt(r.delta)
+  return total
+}
+
+/** O(1) balance lookup from the latest confirmed immutable ledger entry via `idx_ledger_owner`. */
 export async function balanceOf(owner: string, asset: string): Promise<bigint> {
-  // NUMERIC sums are exact at any size (18-decimal token amounts exceed 64-bit integers).
-  const r = await get<{ total: string }>("SELECT COALESCE(SUM(delta), 0) AS total FROM ledger_entries WHERE owner=? AND asset=? AND status='confirmed'", owner, asset)
-  return BigInt(r?.total ?? '0')
+  const row = await get<{ balance_after: string }>(
+    "SELECT balance_after FROM ledger_entries WHERE owner=? AND asset=? AND status='confirmed' ORDER BY id DESC LIMIT 1",
+    owner,
+    asset,
+  )
+  return row ? BigInt(row.balance_after) : 0n
 }
 
 interface Entry {
@@ -105,11 +131,21 @@ export async function post(e: {
   })
 }
 
+/** Latest confirmed balance per asset for `owner` in a single query. */
 export async function balancesFor(owner: string): Promise<Record<string, bigint>> {
+  const rows = await all<{ asset: string; balance_after: string }>(
+    `SELECT l.asset, l.balance_after
+     FROM ledger_entries l
+     INNER JOIN (
+       SELECT asset, MAX(id) AS max_id
+       FROM ledger_entries
+       WHERE owner=? AND status='confirmed'
+       GROUP BY asset
+     ) latest ON latest.max_id = l.id`,
+    owner,
+  )
   const out: Record<string, bigint> = {}
-  for (const r of await all<{ asset: string; total: string }>("SELECT asset, SUM(delta) AS total FROM ledger_entries WHERE owner=? AND status='confirmed' GROUP BY asset", owner)) {
-    out[r.asset] = BigInt(r.total)
-  }
+  for (const r of rows) out[r.asset] = BigInt(r.balance_after)
   return out
 }
 
@@ -121,22 +157,45 @@ export async function bookFee(m: { asset: string; amount: bigint; idem: string; 
 
 /** Exchange and swap fees booked so far (credits to the fee account whose key starts with `fee:`), straight from the ledger. */
 export async function exchangeFeesBooked(): Promise<bigint> {
-  const r = await get<{ total: string }>("SELECT COALESCE(SUM(delta), 0) AS total FROM ledger_entries WHERE owner=? AND status='confirmed' AND idem_key LIKE 'fee:%'", SYS.fees)
-  return BigInt(r?.total ?? '0')
+  const rows = await all<{ delta: string }>("SELECT delta FROM ledger_entries WHERE owner=? AND status='confirmed' AND idem_key LIKE 'fee:%'", SYS.fees)
+  return add(rows)
 }
 
-/** Integrity report: every txn must net to zero per asset, and the running balance on each account's last entry must equal the sum of its entries. */
-export async function verifyLedger() {
-  const unbalanced = (await all<{ txn_id: string; asset: string; net: string }>(
-    'SELECT txn_id, asset, SUM(delta) AS net FROM ledger_entries GROUP BY txn_id, asset HAVING SUM(delta) <> 0',
-  )).map((r) => ({ txn_id: String(r.txn_id), asset: r.asset, net: BigInt(r.net).toString() }))
-  const mismatched = (await all<{ owner: string; asset: string; computed: string; cached: string }>(
-    `SELECT owner, asset, computed, cached FROM (
-       SELECT l.owner, l.asset, SUM(l.delta) AS computed,
-              (SELECT x.balance_after FROM ledger_entries x WHERE x.owner=l.owner AND x.asset=l.asset AND x.status='confirmed' ORDER BY x.id DESC LIMIT 1) AS cached
-         FROM ledger_entries l WHERE l.status='confirmed' GROUP BY l.owner, l.asset) t
-      WHERE computed <> cached`,
-  )).map((r) => ({ owner: r.owner, asset: r.asset, computed: BigInt(r.computed).toString(), cached: BigInt(r.cached).toString() }))
-  const entries = ((await get<{ c: number }>('SELECT COUNT(*) c FROM ledger_entries'))?.c) ?? 0
-  return { ok: unbalanced.length === 0 && mismatched.length === 0, entries, unbalanced, mismatched }
+/** Full integrity scan: every txn must net to zero per asset, and each account's latest `balance_after` must equal the sum of its entries. */
+export async function verifyLedger(): Promise<LedgerCheckResult> {
+  const rows = await all<{ id: number; txn_id: string | null; owner: string; asset: string; delta: string; balance_after: string; status: string }>(
+    'SELECT id, txn_id, owner, asset, delta, balance_after, status FROM ledger_entries ORDER BY id',
+  )
+  const nets = new Map<string, { txn_id: string; asset: string; net: bigint }>()
+  const computed = new Map<string, bigint>()
+  const last = new Map<string, string>()
+  for (const r of rows) {
+    const txnId = String(r.txn_id ?? '')
+    const netKey = `${txnId}\0${r.asset}`
+    const net = nets.get(netKey)
+    if (net) net.net += BigInt(r.delta)
+    else nets.set(netKey, { txn_id: txnId, asset: r.asset, net: BigInt(r.delta) })
+    if (r.status !== 'confirmed') continue
+    const balKey = `${r.owner}\0${r.asset}`
+    computed.set(balKey, (computed.get(balKey) ?? 0n) + BigInt(r.delta))
+    last.set(balKey, r.balance_after)
+  }
+  const unbalanced = [...nets.values()].filter((n) => n.net !== 0n).map((n) => ({ txn_id: n.txn_id, asset: n.asset, net: n.net.toString() }))
+  const mismatched: { owner: string; asset: string; computed: string; cached: string }[] = []
+  for (const [key, total] of computed) {
+    const cached = last.get(key) ?? '0'
+    if (BigInt(cached) !== total) {
+      const [owner, asset] = key.split('\0')
+      mismatched.push({ owner, asset, computed: total.toString(), cached: BigInt(cached).toString() })
+    }
+  }
+  const result: LedgerCheckResult = {
+    ok: unbalanced.length === 0 && mismatched.length === 0,
+    entries: rows.length,
+    unbalanced,
+    mismatched,
+    checkedAt: now(),
+  }
+  cachedLedgerCheck = result
+  return result
 }

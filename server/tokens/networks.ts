@@ -26,12 +26,16 @@ export const REG_NETWORKS: readonly RegNetwork[] = [
   e('bnb', 'BNB Chain', 56, false, 'BNB'),
   e('arc-testnet', 'Arc', 5042002, true, 'USDC'), e('arc', 'Arc', 5042, false, 'USDC'),
   { id: 'solana-devnet', group: 'Solana', chainId: null, testnet: true, family: 'solana', native: 'SOL' },
+  { id: 'solana', group: 'Solana', chainId: null, testnet: false, family: 'solana', native: 'SOL' },
   { id: 'bitcoin-testnet', group: 'Bitcoin', chainId: null, testnet: true, family: 'bitcoin', native: 'BTC' },
+  { id: 'bitcoin', group: 'Bitcoin', chainId: null, testnet: false, family: 'bitcoin', native: 'BTC' },
 ]
 
 export const regNetwork = (id: string) => REG_NETWORKS.find((n) => n.id === id)
 
 export function networkLabel(n: RegNetwork): string {
+  if (n.id === 'solana') return 'Solana'
+  if (n.id === 'bitcoin') return 'Bitcoin'
   if (n.id === 'solana-devnet') return 'Solana Devnet'
   if (n.id === 'bitcoin-testnet') return 'Bitcoin Testnet4'
   return (n.chainId ? getChain(n.chainId)?.name : undefined) ?? n.id

@@ -12,12 +12,12 @@ export const MAX_SLIPPAGE_BPS = 300
 export const MIN_SLIPPAGE_BPS = 10
 
 /**
- * ENABLE_MAINNET_INTEGRATIONS (default false). While it is not "true", swaps in the trade module are off for every provider (swap screens use Uniswap),
- * and LI.FI and AchSwap are off for bridges too. Circle bridging is unaffected. All of that code stays in place.
+ * ENABLE_MAINNET_INTEGRATIONS (default true). Set to "false" to restrict trading to Circle bridges and
+ * Uniswap v3 swaps only, keeping LI.FI, AchSwap, and Circle swaps switched off. Read dynamically so runtime/test toggles take effect.
  */
-export const mainnetIntegrationsEnabled = () => process.env.ENABLE_MAINNET_INTEGRATIONS === 'true'
+export const mainnetIntegrationsEnabled = () => process.env.ENABLE_MAINNET_INTEGRATIONS !== 'false'
 
-export const tradeMode = async (): Promise<Mode> => ((await setting('trade_network_mode')) === 'mainnet' ? 'mainnet' : 'testnet')
+export const tradeMode = async (): Promise<Mode> => ((await setting('trade_network_mode')) === 'testnet' ? 'testnet' : 'mainnet')
 
 /** The service fee in basis points and where it is paid. The fee is zero until a valid fee wallet is set. */
 export async function tradeFee(): Promise<{ bps: number; wallet: string | null }> {
@@ -28,7 +28,12 @@ export async function tradeFee(): Promise<{ bps: number; wallet: string | null }
 }
 
 export async function readTradeSettings() {
-  return { mode: await tradeMode(), feeBps: Math.min(Math.max(Number(await setting('trade_fee_bps')) || 0, 0), MAX_FEE_BPS), feeWallet: (await setting('trade_fee_wallet')).trim() }
+  return {
+    mode: await tradeMode(),
+    feeBps: Math.min(Math.max(Number(await setting('trade_fee_bps')) || 0, 0), MAX_FEE_BPS),
+    feeWallet: (await setting('trade_fee_wallet')).trim(),
+    mainnetAllowed: mainnetIntegrationsEnabled(),
+  }
 }
 
 async function put(key: string, value: string) {
@@ -38,9 +43,9 @@ export const saveTradeMode = (m: Mode) => put('trade_network_mode', m)
 export const saveTradeFee = async (bps: number, wallet: string) => { await put('trade_fee_bps', String(bps)); await put('trade_fee_wallet', wallet) }
 export const listSettingKeys = async () => (await all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'trade_%'")).map((r) => r.key)
 
-/** Provider keys. KIT_KEY and LIFI_API_KEY are optional; the AchSwap key is required for AchSwap. */
+/** Provider keys. KIT_KEY and LIFI_API_KEY are optional; ACHSWAP_API_KEY is required for AchSwap; Uniswap takes no key. */
 export const providerKey = (p: ProviderId): string | undefined => {
-  const v = p === 'circle' ? process.env.KIT_KEY : p === 'lifi' ? process.env.LIFI_API_KEY : process.env.ACHSWAP_API_KEY
+  const v = p === 'circle' ? process.env.KIT_KEY : p === 'lifi' ? process.env.LIFI_API_KEY : p === 'achswap' ? process.env.ACHSWAP_API_KEY : undefined
   return v && v.trim() ? v.trim() : undefined
 }
 
@@ -49,8 +54,28 @@ export const providerStatus = (): Record<ProviderId, { configured: boolean; keye
   circle: { configured: true, keyed: Boolean(providerKey('circle')) },
   lifi: { configured: true, keyed: Boolean(providerKey('lifi')) },
   achswap: { configured: Boolean(providerKey('achswap')), keyed: Boolean(providerKey('achswap')) },
+  uniswap: { configured: true, keyed: false },
 })
 
-/** Contract addresses LI.FI transactions may target, from LIFI_ALLOWED_TARGETS (comma separated). Empty means LI.FI cannot execute. */
-export const lifiAllowedTargets = (): string[] => (process.env.LIFI_ALLOWED_TARGETS ?? '').split(',').map((a) => a.trim()).filter((a) => isAddress(a)).map((a) => a.toLowerCase())
-export const lifiIntegrator = () => (process.env.LIFI_INTEGRATOR ?? 'nairabridge').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'nairabridge'
+/** Official LI.FI Diamond mainnet contract deployed identically across Ethereum, Base, Arbitrum, Optimism, Polygon, and BSC. */
+export const DEFAULT_LIFI_ALLOWED_TARGETS = ['0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae'] // arc-studio-allow-onchain-literal
+
+/**
+ * Contract addresses LI.FI transactions may target. Defaults to `DEFAULT_LIFI_ALLOWED_TARGETS` when `LIFI_ALLOWED_TARGETS`
+ * is unset; when explicitly set (including empty string), only valid comma-separated addresses are allowed (empty refuses execution).
+ */
+export const lifiAllowedTargets = (): string[] => {
+  const raw = process.env.LIFI_ALLOWED_TARGETS
+  if (raw === undefined) return [...DEFAULT_LIFI_ALLOWED_TARGETS]
+  return raw
+    .split(',')
+    .map((a) => a.trim())
+    .filter((a) => isAddress(a))
+    .map((a) => a.toLowerCase())
+}
+
+/** LI.FI integrator tag, stored in DB settings (`lifi_integrator`, default `'payest'`). */
+export async function lifiIntegrator(): Promise<string> {
+  const raw = (await setting('lifi_integrator')) || 'payest'
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'payest'
+}

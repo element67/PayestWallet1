@@ -14,7 +14,7 @@ interface Holding { chain: string; name: string; amount: string }
  */
 export function BridgedBalances({ onBridge }: { onBridge: (chainId: string) => void }) {
   const { mask } = usePrivacy('crypto')
-  const { data } = useQuery({ queryKey: ['trade-holdings'], queryFn: () => api<{ holdings: Holding[] }>('/api/trade/holdings'), staleTime: 20_000, refetchInterval: 30_000 })
+  const { data } = useQuery({ queryKey: ['trade-holdings'], queryFn: () => api<{ holdings: Holding[] }>('/api/trade/holdings'), staleTime: 20_000, refetchInterval: 60_000, refetchIntervalInBackground: false })
   const list = data?.holdings ?? []
   if (list.length === 0) return null
   return (

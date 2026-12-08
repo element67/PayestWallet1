@@ -19,21 +19,21 @@ route('POST', '/api/holds/:id/cancel', 'user', async (c) => {
   return { hold: holdView(done) }
 }, [10, 60_000])
 
-/* ---------------- founder ---------------- */
+/* ---------------- staff ---------------- */
 
-route('GET', '/api/admin/holds', 'founder', async (c) => {
+route('GET', '/api/admin/holds', 'support', async (c) => {
   const status = c.url.searchParams.get('status')
-  const rows = await all<HoldRow & { email: string; name: string }>(
-    `SELECT h.*, u.email, u.name FROM payout_holds h JOIN users u ON u.id=h.user_id
+  const rows = await all<HoldRow & { email: string | null; name: string | null }>(
+    `SELECT h.*, u.email, u.name FROM payout_holds h LEFT JOIN users u ON u.id=h.user_id
      ${status ? 'WHERE h.status=?' : ''} ORDER BY (h.status='held') DESC, h.created_at DESC LIMIT 100`,
     ...(status ? [status] : []),
   )
-  return { holds: rows.map((r) => ({ ...holdView(r), userId: r.user_id, email: r.email, name: r.name, resolvedBy: r.resolved_by, ref: r.ref_id })) }
+  return { holds: rows.map((r) => ({ ...holdView(r), userId: r.user_id, email: r.email ?? null, name: r.name ?? 'Wallet account', resolvedBy: r.resolved_by, ref: r.ref_id })) }
 })
 
-route('POST', '/api/admin/holds/:id/release', 'founder', async (c) => ({ hold: holdView(await releaseHold(c.params.id, c.user.id)) }), [30, 60_000])
+route('POST', '/api/admin/holds/:id/release', 'ops', async (c) => ({ hold: holdView(await releaseHold(c.params.id, c.user.id)) }), [30, 60_000])
 
-route('POST', '/api/admin/holds/:id/cancel', 'founder', async (c) => {
+route('POST', '/api/admin/holds/:id/cancel', 'ops', async (c) => {
   const b = body(c, z.object({ reason: z.string().trim().min(3).max(200) }))
-  return { hold: holdView(await cancelHold(c.params.id, c.user.id, `Cancelled by a founder: ${b.reason}`)) }
+  return { hold: holdView(await cancelHold(c.params.id, c.user.id, `Cancelled by staff: ${b.reason}`)) }
 }, [30, 60_000])

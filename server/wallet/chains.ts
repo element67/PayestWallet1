@@ -1,18 +1,24 @@
 /** Chain readers: balances, heads and transactions straight from RPC / explorer APIs. No cached guesses. */
 import { createPublicClient, erc20Abi, http, type PublicClient } from 'viem'
-import { arbitrumSepolia, arcTestnet, baseSepolia, optimismSepolia, polygonAmoy, sepolia } from 'viem/chains'
+import { arbitrum, base, bsc, mainnet, optimism, polygon } from 'viem/chains'
+import { arcMainnet } from '../../src/lib/arcChain'
 import { getChain } from '../../src/onchain-facts'
 import { arcClient, arcRpcUrl, scrub } from '../rpc'
 import { getNetwork, type AssetDef } from './networks'
 
 const evmChains = {
-  'arc-testnet': arcTestnet, 'ethereum-sepolia': sepolia, 'base-sepolia': baseSepolia,
-  'arbitrum-sepolia': arbitrumSepolia, 'optimism-sepolia': optimismSepolia, 'polygon-amoy': polygonAmoy,
+  arc: arcMainnet,
+  ethereum: mainnet,
+  base,
+  arbitrum,
+  optimism,
+  polygon,
+  bnb: bsc,
 } as const
 const publicClients = new Map<string, PublicClient>()
 
 export function evmClient(networkId: string): PublicClient {
-  if (networkId === 'arc-testnet') return arcClient() as PublicClient
+  if (networkId === 'arc') return arcClient() as PublicClient
   const existing = publicClients.get(networkId)
   if (existing) return existing
   const client = createPublicClient({ chain: evmChains[networkId as keyof typeof evmChains], transport: http(evmRpcUrl(networkId), { timeout: 10_000 }) }) as PublicClient
@@ -22,29 +28,29 @@ export function evmClient(networkId: string): PublicClient {
 
 /** RPC URL for a signing wallet client. Server-side only. */
 export function evmRpcUrl(networkId: string): string {
-  if (networkId === 'arc-testnet') return arcRpcUrl()
+  if (networkId === 'arc') return arcRpcUrl()
   const chain = getChain(getNetwork(networkId)?.chainId ?? 0)
   if (!chain) throw new Error(`Unknown EVM network ${networkId}`)
-  // Per-chain override, e.g. RPC_URL_Ethereum_Sepolia, for a provider you control. Falls back to the registry's public RPC.
+  // Per-chain override, e.g. RPC_URL_Ethereum, for a provider you control. Falls back to the registry's public RPC.
   const key = `RPC_URL_${networkId.split('-').map((p) => p[0].toUpperCase() + p.slice(1)).join('_')}`
-  return process.env[key] || chain.rpcUrls[0]
+  return process.env[key]?.trim() || chain.rpcUrls[0]
 }
 
 /**
- * RPC URL for broadcasting signed transactions. The Arc Studio read proxy rejects eth_sendRawTransaction, so Arc writes go
- * to the public RPC from the chain registry (reads and receipts still use the proxy). Other networks use their normal URL.
+ * RPC URL for broadcasting signed transactions. Arc writes use RPC_URL_Arc or the chain registry's public RPC.
+ * Other networks use their normal URL.
  */
 export function evmBroadcastUrl(networkId: string): string {
-  if (networkId !== 'arc-testnet') return evmRpcUrl(networkId)
+  if (networkId !== 'arc') return evmRpcUrl(networkId)
   const chain = getChain(getNetwork(networkId)?.chainId ?? 0)
   if (!chain) throw new Error('Unknown Arc network')
-  return process.env.RPC_URL_Arc_Testnet || chain.rpcUrls[0]
+  return process.env.RPC_URL_Arc?.trim() || chain.rpcUrls[0]
 }
 
 export const evmChain = (networkId: string) => evmChains[networkId as keyof typeof evmChains]
 
-const SOLANA_RPC = 'https://api.devnet.solana.com'
-const BTC_API = 'https://mempool.space/testnet4/api'
+const SOLANA_RPC = process.env.RPC_URL_Solana?.trim() || 'https://api.mainnet-beta.solana.com'
+const BTC_API = process.env.BTC_API_URL?.trim() || 'https://mempool.space/api'
 
 export async function solanaRpc<T>(method: string, params: unknown[]): Promise<T> {
   const res = await fetch(SOLANA_RPC, {

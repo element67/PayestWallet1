@@ -1,35 +1,83 @@
+import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { Database, ListChecks, Radio } from 'lucide-react'
+import { Database, ListChecks, Radio, Scale } from 'lucide-react'
 import { api } from '@/lib/api'
 import { ago, duration } from '@/lib/format'
-import { Badge, Card, Empty, PanelSkeleton, Stat } from '@/components/ui'
+import { Badge, Button, Card, Empty, PanelSkeleton, Stat } from '@/components/ui'
+
+export interface CachedLedgerSummary {
+  ok: boolean
+  entries: number
+  unbalanced: number
+  mismatched: number
+  checkedAt: number
+}
 
 export interface SystemHealth {
   checkedAt: number; db: { ok: boolean; latencyMs: number }; uptimeSec: number
   platform: { paused: boolean; instantPayouts: boolean; vaults: { arc: boolean; solana: boolean; bitcoin: boolean } }
-  ledger: { ok: boolean; entries: number; unbalanced: number; mismatched: number }
+  entriesCount: number
+  ledger: CachedLedgerSummary | null
   queue: { counts: Record<string, number>; oldestQueuedAgeMs: number; failed: { id: number; kind: string; attempts: number; error: string | null; createdAt: number }[] }
   monitors: { chain: string; status: string; mode: string; lastBlock: number | null; headBlock: number | null; lastPollAt: number | null; pollMs: number | null; error: string | null; stale: boolean }[]
 }
 
-export const useSystemHealth = () => useQuery({ queryKey: ['admin-system'], queryFn: () => api<SystemHealth>('/api/admin/system'), refetchInterval: 5000 })
+export const useSystemHealth = () =>
+  useQuery({
+    queryKey: ['admin-system'],
+    queryFn: () => api<SystemHealth>('/api/admin/system'),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  })
 
 const uptime = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 60)}m ${s % 60}s`)
 
 /** Job queue and chain monitors: what is waiting, what failed, and whether each chain is being read. */
 export function System() {
-  const { data: s } = useSystemHealth()
+  const { data: s, refetch, isFetching } = useSystemHealth()
   if (!s) return <PanelSkeleton label="Loading system status" />
   const queued = s.queue.counts.queued ?? 0
   const failed = s.queue.counts.failed ?? 0
-  const bad = s.monitors.filter((m) => m.status !== 'ok' && m.status !== 'live' || m.stale || m.error)
+  const bad = s.monitors.filter((m) => (m.status !== 'ok' && m.status !== 'live') || m.stale || m.error)
   return (
     <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-subtle">Checked {ago(s.checkedAt)}. Refreshes every 30 seconds.</p>
+        <Button variant="soft" className="!min-h-10 !px-4 text-xs" loading={isFetching} onClick={() => void refetch()}>
+          Refresh
+        </Button>
+      </div>
+
       <Card strong className="grid grid-cols-2 gap-5 p-6 lg:grid-cols-4">
         <Stat label="Database" value={s.db.ok ? 'Healthy' : 'Down'} sub={`${s.db.latencyMs} ms round trip`} />
         <Stat label="API uptime" value={uptime(s.uptimeSec)} />
         <Stat label="Jobs waiting" value={queued} sub={queued ? `oldest ${duration(s.queue.oldestQueuedAgeMs)}` : 'queue is empty'} />
         <Stat label="Failed jobs" value={failed} sub={failed ? 'needs a look' : 'none'} />
+      </Card>
+
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
+        <div>
+          <h2 className="flex items-center gap-2 font-extrabold"><Scale size={18} /> Ledger integrity</h2>
+          {s.ledger ? (
+            <p className="mt-1 text-sm text-subtle">
+              {s.ledger.ok
+                ? `${s.ledger.entries.toLocaleString()} entries balanced`
+                : `${s.ledger.unbalanced} unbalanced, ${s.ledger.mismatched} mismatched`}
+              {' · '}checked {ago(s.ledger.checkedAt)} ({new Date(s.ledger.checkedAt).toLocaleTimeString()})
+              {' · '}{s.entriesCount.toLocaleString()} total entries now
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-subtle">
+              Not run yet — run in Ledger health tab ({s.entriesCount.toLocaleString()} entries stored).
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge kind={s.ledger === null ? 'info' : s.ledger.ok ? 'good' : 'bad'}>
+            {s.ledger === null ? 'Not run yet' : s.ledger.ok ? 'Balanced' : 'Problems found'}
+          </Badge>
+          <Link href="/admin/ledger" className="text-xs font-extrabold underline">Ledger health</Link>
+        </div>
       </Card>
 
       <Card className="p-5">
@@ -77,7 +125,7 @@ export function System() {
           <Badge kind={s.platform.vaults.solana ? 'info' : 'warn'}>Solana vault {s.platform.vaults.solana ? 'set (not auto-detected)' : 'not set'}</Badge>
           <Badge kind={s.platform.vaults.bitcoin ? 'info' : 'warn'}>Bitcoin vault {s.platform.vaults.bitcoin ? 'set (not auto-detected)' : 'not set'}</Badge>
         </div>
-        <p className="mt-3 text-xs text-subtle">Checked {ago(s.checkedAt)}. Refreshes every 5 seconds.</p>
+        <p className="mt-3 text-xs text-subtle">Checked {ago(s.checkedAt)}. Refreshes every 30 seconds.</p>
       </Card>
     </div>
   )

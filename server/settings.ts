@@ -8,6 +8,7 @@ import { DEFAULT_THEME, isThemeId, normalizeThemeId, THEME_IDS } from '../src/li
 import { HttpError, type User } from './auth'
 import { audit, get, now, run, tx } from './db'
 import { body, route } from './http'
+import { hashSecret, verifySecret } from './security'
 
 /* ---------------- appearance ---------------- */
 
@@ -55,7 +56,7 @@ route('PUT', '/api/settings/text-size', 'user', async (c) => {
 /* ---------------- profile ---------------- */
 
 interface ProfileRow {
-  user_id: string; full_name: string; email: string; phone: string | null; avatar_url: string | null
+  user_id: string; full_name: string; email: string | null; phone: string | null; avatar_url: string | null
   verification_status: string; created_at: number; updated_at: number
 }
 
@@ -102,9 +103,13 @@ function normalizePhone(input: string): string | null {
 
 const profileSchema = z.object({
   fullName: z.string().trim().min(2, 'Enter your full name').max(80, 'Name is too long'),
-  email: z.string().trim().toLowerCase().max(120).regex(EMAIL, 'Enter a valid email address'),
+  email: z.union([
+    z.string().trim().toLowerCase().max(120).regex(EMAIL, 'Enter a valid email address'),
+    z.literal(''),
+    z.null(),
+  ]).optional(),
   phone: z.string().trim().max(24).optional().nullable(),
-  /** Required only when the email changes: the email is also the sign-in identity. */
+  /** Required only when changing an existing email on a password-protected account. */
   currentPassword: z.string().max(200).optional(),
 })
 
@@ -113,13 +118,25 @@ export async function updateProfile(user: User, b: z.infer<typeof profileSchema>
   const phone = raw ? normalizePhone(raw) : null
   if (raw && !phone) throw new HttpError(400, 'Enter a valid phone number, for example 08012345678 or +2348012345678')
   const before = await profileFor(user)
-  const emailChanged = b.email !== user.email
+  const nextEmail = b.email === undefined ? user.email : (b.email === null || b.email === '' ? null : b.email)
+  const emailChanged = nextEmail !== user.email
+  let upgradedPasswordHash: string | null = null
   if (emailChanged) {
-    // Changing the email changes how you sign in, so it needs your password and an address nobody else uses.
+    if (user.dev_preview) throw new HttpError(400, 'The email of a preview account cannot be changed')
+    if (nextEmail === null) throw new HttpError(400, 'Enter a valid email address')
     const acct = await get<{ password_hash: string | null }>('SELECT password_hash FROM users WHERE id=?', user.id)
-    if (!acct?.password_hash) throw new HttpError(400, 'The email of a preview account cannot be changed')
-    if (!b.currentPassword || !(await Bun.password.verify(b.currentPassword, acct.password_hash))) throw new HttpError(403, 'Enter your current password to change your email')
-    if (await get('SELECT 1 FROM users WHERE email=? AND id<>?', b.email, user.id) || await get('SELECT 1 FROM user_profiles WHERE email=? AND user_id<>?', b.email, user.id)) {
+    if (!acct?.password_hash) {
+      const hasGoogle = await get('SELECT 1 FROM user_identities WHERE user_id=? AND provider=?', user.id, 'google')
+      if (hasGoogle) throw new HttpError(400, 'Email for Google-linked accounts is managed by Google')
+      // Passwordless SIWE-only users with no email yet may attach an initial email without a password.
+      if (user.email !== null) throw new HttpError(400, 'The email of a passwordless account cannot be changed without a password')
+    } else {
+      if (!b.currentPassword) throw new HttpError(403, 'Enter your current password to change your email')
+      const verified = await verifySecret(b.currentPassword, acct.password_hash)
+      if (!verified.ok) throw new HttpError(403, 'Enter your current password to change your email')
+      if (verified.needsRehash) upgradedPasswordHash = await hashSecret(b.currentPassword)
+    }
+    if (await get('SELECT 1 FROM users WHERE email=? AND id<>?', nextEmail, user.id) || await get('SELECT 1 FROM user_profiles WHERE email=? AND user_id<>?', nextEmail, user.id)) {
       throw new HttpError(409, 'That email is already used by another account')
     }
   }
@@ -129,13 +146,14 @@ export async function updateProfile(user: User, b: z.infer<typeof profileSchema>
     await tx(async () => {
       if (nigerian) await run('UPDATE users SET phone=? WHERE id=?', phone, user.id)
       await run('UPDATE users SET name=? WHERE id=?', b.fullName, user.id)
-      if (emailChanged) await run('UPDATE users SET email=? WHERE id=?', b.email, user.id)
-      await run('UPDATE user_profiles SET full_name=?, email=?, phone=?, updated_at=? WHERE user_id=?', b.fullName, b.email, phone, now(), user.id)
+      if (emailChanged) await run('UPDATE users SET email=? WHERE id=?', nextEmail, user.id)
+      if (upgradedPasswordHash) await run('UPDATE users SET password_hash=? WHERE id=?', upgradedPasswordHash, user.id)
+      await run('UPDATE user_profiles SET full_name=?, email=?, phone=?, updated_at=? WHERE user_id=?', b.fullName, nextEmail, phone, now(), user.id)
     })
   } catch {
     throw new HttpError(409, 'That phone number or email is already used by another account')
   }
-  await audit(user.id, 'profile.update', user.id, { fullName: before.fullName, email: before.email }, { fullName: b.fullName, email: b.email })
+  await audit(user.id, 'profile.update', user.id, { fullName: before.fullName, email: before.email }, { fullName: b.fullName, email: nextEmail })
   const fresh = await get<User>('SELECT * FROM users WHERE id=?', user.id) as User
   return { profile: await profileFor(fresh) }
 }

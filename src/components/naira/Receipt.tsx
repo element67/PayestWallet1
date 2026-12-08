@@ -7,25 +7,10 @@ import { Badge, Button, Row, Sandbox } from '../ui'
 const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
 const when = (ms: number) => new Date(ms).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short' })
 
-/** Special lines that only exist once the provider confirmed (tokens, tickets, codes). */
-function extras(t: Txn): { label: string; value: string }[] {
-  const m = t.meta
-  const out: { label: string; value: string }[] = []
-  if (t.status !== 'success') return out
-  if (m.token) out.push({ label: t.meta.category === 'education' ? 'PIN' : 'Token', value: str(m.token) })
-  if (m.units) out.push({ label: 'Units', value: `${str(m.units)} kWh` })
-  if (m.pnr) out.push({ label: 'Booking reference (PNR)', value: str(m.pnr) })
-  for (const tk of (m.tickets as { passenger: string; ticketNo: string }[] | undefined) ?? []) out.push({ label: `Ticket: ${tk.passenger}`, value: tk.ticketNo })
-  for (const g of (m.giftCodes as { product: string; code: string }[] | undefined) ?? []) out.push({ label: g.product, value: g.code })
-  if (m.shippingNote) out.push({ label: 'Delivery', value: str(m.shippingNote) })
-  return out
-}
-
 export function receiptText(t: Txn): string {
   const lines = [
     `Payest Wallet receipt (sandbox)`, `${t.title}`, `Amount: ${ngn(t.amount)}`, ...(Number(t.fee) > 0 ? [`Fee: ${ngn(t.fee)}`] : []),
     `Status: ${TXN_STATUS[t.status]?.label ?? t.status}`, `Reference: ${t.reference}`, `Date: ${when(t.createdAt)}`, ...(t.counterparty ? [`To/From: ${t.counterparty}`] : []),
-    ...extras(t).map((e) => `${e.label}: ${e.value}`),
   ]
   return lines.join('\n')
 }
@@ -80,12 +65,6 @@ export function Receipt({ txn, onDone }: { txn: Txn; onDone?: () => void }) {
         {txn.meta.txHash != null && <Row label="Transaction hash" value={str(txn.meta.txHash).slice(0, 14) + '…'} mono />}
         {txn.meta.simulatedChain === true && <Row label="Network" value="Sandbox network (simulated)" />}
       </div>
-
-      {extras(txn).length > 0 && (
-        <div className="rounded-2xl border border-line p-4">
-          {extras(txn).map((e) => <Row key={e.label + e.value} label={e.label} value={e.value} mono />)}
-        </div>
-      )}
 
       <div className="grid grid-cols-2 gap-2">
         <Button variant="soft" onClick={share}><Share2 size={16} />Share</Button>

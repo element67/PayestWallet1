@@ -4,9 +4,7 @@ import { HttpError } from '../auth'
 import { all, audit, get, run, setting } from '../db'
 import { body, route } from '../http'
 import { fromUnits, toUnits } from '../money'
-import { AIRPORTS, CATEGORIES } from './catalog'
 import { deviceList } from './devices'
-import { flightSearch, listProducts, startBill, startCheckout, startFlight, verifyCustomer } from './bills'
 import { BANKS, PAYMENT_MODE } from './providers'
 import { confirmPinReset, ensureNairaWallet, requestPinReset, setPin, walletView } from './wallet'
 import { MIN_KOBO, deleteBeneficiary, internalTransfer, listBeneficiaries, searchRecipient, startBankTransfer, verifyBankAccount } from './transfers'
@@ -29,8 +27,6 @@ route('GET', '/api/naira/config', 'user', () => ({
   mode: PAYMENT_MODE,
   minTransferNgn: fromUnits(MIN_KOBO, 2),
   banks: BANKS,
-  categories: CATEGORIES,
-  airports: AIRPORTS,
   hints: { notFound: 'Numbers ending in 0000 are not found', providerFailure: 'Numbers ending in 9999 fail at the provider and are refunded automatically' },
 }))
 
@@ -76,15 +72,15 @@ route('GET', '/api/naira/fund/options', 'user', async () => {
   const gas = JSON.parse(await setting('gas_fee_estimates') || '{}') as Record<string, string>
   return {
     method: 'p2p',
-    note: 'The only way to fund your wallet is to sell crypto for Naira. Testnet assets only: nothing here has real value.',
+    note: 'The only way to fund your wallet is to sell crypto for Naira. Crypto deposits use mainnet chains; Naira bank payouts run on the sandbox bank adapter until a bank provider is connected.',
     assets: await Promise.all((await all<{ symbol: string; name: string; chain: string; enabled: number; monitoring: string; sell_rate_kobo: string; min_ngn_kobo: string; max_ngn_kobo: string; decimals: number; rate_source: string }>(
       'SELECT * FROM assets WHERE enabled=1 ORDER BY COALESCE((SELECT sort FROM tokens WHERE tokens.symbol=assets.symbol), 999), symbol',
     )).map(async (a) => ({
       symbol: a.symbol, name: a.name, network: a.chain, enabled: Boolean(a.enabled), monitoring: a.monitoring, decimals: a.decimals,
       rate: fromUnits(BigInt(a.sell_rate_kobo), 2), minNgn: fromUnits(BigInt(a.min_ngn_kobo), 2), maxNgn: fromUnits(BigInt(a.max_ngn_kobo), 2),
       feeBps: Number(await setting('fee_bps')), gasEstimate: gas[a.symbol] ?? null, rateSource: a.rate_source,
-      testnet: true,
-      chainMode: a.monitoring === 'live' ? 'Live testnet monitoring' : 'Sandbox network (simulated, not a real blockchain)',
+      testnet: false,
+      chainMode: a.monitoring === 'live' ? 'Live mainnet monitoring' : 'Manual/simulated settlement',
     }))),
   }
 })
@@ -120,42 +116,6 @@ route('DELETE', '/api/naira/beneficiaries/:id', 'user', async (c) => {
   return { ok: true }
 })
 
-/* ---------------- bills & services ---------------- */
-
-const billBase = z.object({ provider: text(40), customerRef: z.string().trim().min(3).max(20), variant: text(20).optional() })
-
-route('POST', '/api/naira/bills/:category/verify', 'user', (c) => verifyCustomer(c.params.category, body(c, billBase)), [20, 60_000])
-
-route('POST', '/api/naira/bills/:category/pay', 'user', async (c) => {
-  const b = body(c, billBase.extend({ packageId: text(40).optional(), amount: ngn.optional(), pin, idempotencyKey: idem }))
-  return await startBill(c.user, c.params.category, { provider: b.provider, customerRef: b.customerRef, variant: b.variant, packageId: b.packageId, amount: b.amount, pin: b.pin, idem: b.idempotencyKey })
-}, [20, 60_000])
-
-route('POST', '/api/naira/flights/search', 'user', (c) => {
-  const b = body(c, z.object({ from: z.string().length(3), to: z.string().length(3), date: z.string(), returnDate: z.string().optional(), passengers: z.number().int().min(1).max(6) }))
-  return flightSearch(b)
-}, [20, 60_000])
-
-route('POST', '/api/naira/flights/book', 'user', async (c) => {
-  const b = body(c, z.object({
-    offerId: text(40), returnOfferId: text(40).optional(),
-    passengers: z.array(z.object({ firstName: text(40).min(2), lastName: text(40).min(2) })).min(1).max(6),
-    contactPhone: z.string().regex(/^0[789][01]\d{8}$/, 'Enter a valid contact phone number'), pin, idempotencyKey: idem,
-  }))
-  return await startFlight(c.user, { offerId: b.offerId, returnOfferId: b.returnOfferId, passengers: b.passengers, contactPhone: b.contactPhone, pin: b.pin, idem: b.idempotencyKey })
-}, [8, 60_000])
-
-route('GET', '/api/naira/shop/products', 'user', async (c) => await listProducts(c.url.searchParams.get('category') ?? undefined))
-
-route('POST', '/api/naira/shop/checkout', 'user', async (c) => {
-  const b = body(c, z.object({
-    items: z.array(z.object({ productId: text(40), qty: z.number().int().min(1).max(10) })).min(1).max(20),
-    delivery: z.object({ name: text(60).min(2), phone: z.string().regex(/^0[789][01]\d{8}$/), address: text(160).min(5), city: text(60).min(2) }).optional(),
-    pin, idempotencyKey: idem,
-  }))
-  return await startCheckout(c.user, { items: b.items, delivery: b.delivery, pin: b.pin, idem: b.idempotencyKey })
-}, [8, 60_000])
-
 /* ---------------- transactions & receipts ---------------- */
 
 route('GET', '/api/naira/transactions', 'user', async (c) => {
@@ -167,6 +127,5 @@ route('GET', '/api/naira/transactions', 'user', async (c) => {
 route('GET', '/api/naira/transactions/:id', 'user', async (c) => {
   const t = await getTxn(c.params.id)
   if (!t || t.user_id !== c.user.id) throw new HttpError(404, 'Transaction not found')
-  const order = await get<{ category: string; status: string; token: string | null; provider_ref: string | null }>('SELECT * FROM bills_orders WHERE transaction_id=?', t.id)
-  return { transaction: { ...txnView(t), account: (await ensureNairaWallet(c.user.id)).account_number.slice(-4), bill: order ? { category: order.category, status: order.status, providerRef: order.provider_ref } : null } }
+  return { transaction: { ...txnView(t), account: (await ensureNairaWallet(c.user.id)).account_number.slice(-4) } }
 })

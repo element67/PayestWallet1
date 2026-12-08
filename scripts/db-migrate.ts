@@ -1,17 +1,15 @@
-/** Applies the SQL files in supabase/migrations to DATABASE_URL (your Supabase Postgres). Safe to run repeatedly. */
-import postgres from 'postgres'
-import { applyMigrations } from '../server/migrate'
+/** Applies the native libSQL migrations in db/migrations to TURSO_DATABASE_URL. Safe to run repeatedly. */
+import { closeDb, getLastAppliedMigrations, initDb } from '../server/db'
 
-const url = process.env.DATABASE_URL
-if (!url) {
-  console.error('DATABASE_URL is not set. Add your Supabase Postgres connection string to .env, then run this again.')
+if (!process.env.TURSO_DATABASE_URL) {
+  console.error('TURSO_DATABASE_URL is not set. Use the libsql URL from `turso db show --url`, then run this again.')
   process.exit(1)
 }
-const local = /@(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(url)
-const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {}, ssl: local || process.env.DATABASE_SSL === 'false' ? false : 'require' })
+
 try {
-  const applied = await applyMigrations(sql)
+  await initDb({ migrate: true })
+  const applied = getLastAppliedMigrations()
   console.log(applied.length ? `Applied: ${applied.join(', ')}` : 'Database is up to date.')
 } finally {
-  await sql.end()
+  await closeDb()
 }

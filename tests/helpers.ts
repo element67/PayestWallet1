@@ -2,25 +2,25 @@
 import '../server/routes'
 import '../server/withdrawals'
 import '../server/naira/routes'
-import '../server/naira/bills'
 import '../server/cryptoOps'
 import '../server/settings'
 import '../server/holdRoutes'
 import { seedAssets } from '../server/assets'
-import { createSession, type User } from '../server/auth'
+import { createSession, type Role, type User } from '../server/auth'
 import { get, now, run, uid } from '../server/db'
 import { handle } from '../server/http'
 import { post } from '../server/ledger'
 import { ensureNairaWallet, setPin } from '../server/naira/wallet'
+import { hashSecret } from '../server/security'
 
 await seedAssets()
 
 export const PIN = '2468'
 
-export async function makeUser(opts: { role?: 'user' | 'founder'; kyc?: number; password?: string; pin?: boolean } = {}): Promise<User> {
+export async function makeUser(opts: { role?: Role; kyc?: number; password?: string; pin?: boolean; email?: string | null } = {}): Promise<User> {
   const id = uid('usr')
-  const email = `${id}@test.example`
-  const hash = opts.password === undefined ? null : Bun.password.hashSync(opts.password, { algorithm: 'argon2id' })
+  const email = opts.email === undefined ? `${id}@test.example` : opts.email
+  const hash = opts.password === undefined ? null : await hashSecret(opts.password)
   await run('INSERT INTO users(id,email,name,password_hash,role,kyc_tier,created_at) VALUES (?,?,?,?,?,?,?)', id, email, 'Test User', hash, opts.role ?? 'user', opts.kyc ?? 2, now())
   await ensureNairaWallet(id)
   if (opts.pin) await setPin(id, PIN)
@@ -32,15 +32,20 @@ export const fundNgn = async (userId: string, kobo: bigint) => await post({ owne
 export const tokenFor = async (u: User) => await createSession(u.id, '10.0.0.1', 'bun-test')
 
 /** Calls the real router in-process. */
-export async function api(method: string, path: string, opts: { token?: string; body?: unknown; headers?: Record<string, string>; ip?: string } = {}) {
+export async function api(method: string, path: string, opts: { token?: string; cookie?: string; body?: unknown; headers?: Record<string, string>; ip?: string } = {}) {
   const req = new Request(`http://localhost${path}`, {
     method,
-    headers: { 'content-type': 'application/json', ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}), ...(opts.headers ?? {}) },
+    headers: {
+      'content-type': 'application/json',
+      ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.cookie ? { cookie: opts.cookie } : {}),
+      ...(opts.headers ?? {}),
+    },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   })
   const res = await handle(req, opts.ip ?? `9.9.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`)
   const json = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  return { status: res.status, json }
+  return { status: res.status, json, headers: res.headers }
 }
 
 export async function insertOrder(o: Partial<Record<string, string | number | null>> & { user_id: string }) {

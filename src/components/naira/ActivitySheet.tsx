@@ -7,14 +7,13 @@ import { Empty, cx } from '../ui'
 import { Sheet } from './Sheet'
 
 const FILTERS = [
-  { id: '', label: 'All' }, { id: 'p2p', label: 'Deposits' }, { id: 'bank', label: 'Bank' }, { id: 'internal', label: 'Users' }, { id: 'bill', label: 'Bills' },
-  { id: 'flight', label: 'Flights' }, { id: 'shopping', label: 'Shopping' },
+  { id: '', label: 'All' }, { id: 'p2p', label: 'Deposits' }, { id: 'bank', label: 'Bank' }, { id: 'internal', label: 'Users' },
 ]
 
 export function ActivitySheet({ open, onClose, onOpen }: { open: boolean; onClose: () => void; onOpen: (id: string) => void }) {
   const [type, setType] = useState('')
   const { data, isLoading } = useQuery({
-    queryKey: ['naira-activity', type], enabled: open, refetchInterval: 4000,
+    queryKey: ['naira-activity', type], enabled: open, refetchInterval: 15_000, refetchIntervalInBackground: false,
     queryFn: () => api<{ transactions: Txn[] }>(`/api/naira/transactions?limit=60${type ? `&type=${type}` : ''}`).then((r) => r.transactions),
   })
   return (

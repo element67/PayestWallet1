@@ -29,7 +29,7 @@ ok('and no ledger entries at all', (led0.entries ?? led0.ledger ?? []).length ==
 const count = async (q: string) => Number(((await sql.unsafe(q)) as unknown as { c: number }[])[0].c)
 ok('the old 100 USDC starter balance was removed with an audited cleanup', (await count("SELECT COUNT(*) c FROM audit_logs WHERE action='system.cleanup_starter_balances'")) >= 1)
 ok('the removal is a compensating ledger entry (nothing was edited)', (await count("SELECT COUNT(*) c FROM ledger_entries WHERE reason='sandbox starter balance removed'")) >= 1)
-const ledgerCols = ((await sql.unsafe("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='ledger_entries'")) as unknown as { column_name: string }[]).map((c) => c.column_name)
+const ledgerCols = ((await sql.unsafe('PRAGMA table_info(ledger_entries)')) as unknown as { name: string }[]).map((c) => c.name)
 ok('ledger entries carry user, asset, amount, type, status and time', ['owner', 'asset', 'delta', 'side', 'status', 'created_at'].every((c) => ledgerCols.includes(c)))
 
 // ---------- Test credit: security ----------

@@ -2,7 +2,8 @@
  * The one interface every swap and bridge provider implements. A provider adapter turns a request into a quote, says what
  * approval it needs, and runs the trade; the router in router.ts compares quotes and the service stores the record.
  */
-export type ProviderId = 'circle' | 'lifi' | 'achswap'
+export type ProviderId = 'circle' | 'lifi' | 'achswap' | 'uniswap'
+export type TradeOpStatus = 'queued' | 'running' | 'completed' | 'failed'
 export type Kind = 'swap' | 'bridge'
 export type Speed = 'fast' | 'slow'
 export type Mode = 'testnet' | 'mainnet'

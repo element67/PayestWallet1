@@ -7,10 +7,12 @@ import { TXN_STATUS, newKey } from '@/lib/naira'
 import { Badge, Button, Card, Empty, Field, ListSkeleton, Row, Segmented, cx } from '../ui'
 import { Sheet } from '../naira/Sheet'
 
-type Panel = 'users' | 'transactions' | 'p2p' | 'bills' | 'settings' | 'security'
+type Panel = 'users' | 'transactions' | 'p2p' | 'settings' | 'security'
 
-interface AUser { id: string; email: string; name: string; username: string | null; accountStatus: string; balance: string; spent24h: string; lastLoginAt: number | null; wallet: { status: string; accountNumber: string; pinSet: boolean; pinLocked: boolean; freezeReason: string | null } | null }
-interface ATxn { id: string; reference: string; type: string; direction: string; amount: string; fee: string; status: string; title: string; email: string; userId: string; createdAt: number; failureReason: string | null; reversed: boolean }
+const LIMIT = 50
+
+interface AUser { id: string; email: string | null; name: string; username: string | null; accountStatus: string; balance: string; spent24h: string; lastLoginAt: number | null; wallet: { status: string; accountNumber: string; pinSet: boolean; pinLocked: boolean; freezeReason: string | null } | null }
+interface ATxn { id: string; reference: string; type: string; direction: string; amount: string; fee: string; status: string; title: string; email: string | null; userId: string; createdAt: number; failureReason: string | null; reversed: boolean }
 
 export function NairaAdmin() {
   const [panel, setPanel] = useState<Panel>('users')
@@ -19,13 +21,12 @@ export function NairaAdmin() {
       <div className="scroll-thin overflow-x-auto pb-1">
         <Segmented value={panel} onChange={setPanel} options={[
           { value: 'users', label: 'Wallets' }, { value: 'transactions', label: 'Transactions' }, { value: 'p2p', label: 'P2P deposits' },
-          { value: 'bills', label: 'Bill orders' }, { value: 'settings', label: 'Fees and limits' }, { value: 'security', label: 'Security' },
+          { value: 'settings', label: 'Fees and limits' }, { value: 'security', label: 'Security' },
         ]} />
       </div>
       {panel === 'users' && <Users />}
       {panel === 'transactions' && <Transactions />}
       {panel === 'p2p' && <P2p />}
-      {panel === 'bills' && <Bills />}
       {panel === 'settings' && <Settings />}
       {panel === 'security' && <Security />}
     </div>
@@ -34,7 +35,19 @@ export function NairaAdmin() {
 
 function Users() {
   const qc = useQueryClient()
-  const { data } = useQuery({ queryKey: ['a-naira-users'], queryFn: () => api<{ users: AUser[] }>('/api/admin/naira/users').then((r) => r.users), refetchInterval: 5000 })
+  const [q, setQ] = useState('')
+  const [offset, setOffset] = useState(0)
+  const { data, refetch, isFetching } = useQuery({
+    queryKey: ['a-naira-users', q.trim(), offset],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: String(LIMIT), offset: String(offset) })
+      if (q.trim()) params.set('q', q.trim())
+      return api<{ users: AUser[]; total: number }>(`/api/admin/naira/users?${params.toString()}`)
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  })
   const [open, setOpen] = useState<AUser | null>(null)
   const [reason, setReason] = useState('')
   const [amount, setAmount] = useState('')
@@ -53,14 +66,35 @@ function Users() {
     onSuccess: () => { toast.success('Adjustment recorded in the ledger'); setAmount(''); setReason(''); refresh() }, onError: (e) => toast.error(parseError(e)),
   })
 
+  const users = data?.users
+  const total = data?.total ?? users?.length ?? 0
+  const start = total === 0 ? 0 : offset + 1
+  const end = Math.min(offset + (users?.length ?? 0), total)
+
   return (
     <>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          aria-label="Search wallets"
+          value={q}
+          onChange={(e) => { setQ(e.target.value); setOffset(0) }}
+          placeholder="Search email, name, or username…"
+          className="min-h-10 min-w-52 flex-1 rounded-2xl border border-outline bg-surface-strong px-4 text-sm font-semibold text-ink placeholder:text-subtle"
+        />
+        <Button variant="soft" className="!min-h-10 !px-4 text-xs" loading={isFetching} onClick={() => void refetch()}>
+          Refresh
+        </Button>
+      </div>
       <Card className="overflow-hidden p-2">
-        {!data && <div className="h-40 animate-pulse rounded-2xl bg-muted" />}
-        {data?.length === 0 && <Empty title="No users yet" />}
-        {(data ?? []).map((u) => (
+        {!users && <div className="h-40 animate-pulse rounded-2xl bg-muted" />}
+        {users?.length === 0 && <Empty title={q.trim() ? 'No matching users' : 'No users yet'} />}
+        {(users ?? []).map((u) => (
           <button key={u.id} onClick={() => setOpen(u)} className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-muted">
-            <div className="min-w-0"><div className="truncate text-sm font-semibold">{u.name} <span className="text-xs text-subtle">{u.username ? `@${u.username}` : ''}</span></div><div className="truncate text-xs text-subtle">{u.email}</div></div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold">{u.name} <span className="text-xs text-subtle">{u.username ? `@${u.username}` : ''}</span></div>
+              <div className="truncate text-xs text-subtle">{u.email ?? 'Wallet account'}</div>
+            </div>
             <div className="flex shrink-0 items-center gap-2">
               {u.wallet?.status === 'frozen' && <Badge kind="bad">Frozen</Badge>}
               {u.wallet?.pinLocked && <Badge kind="warn">PIN locked</Badge>}
@@ -69,11 +103,20 @@ function Users() {
           </button>
         ))}
       </Card>
+      {users && total > LIMIT && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-subtle">
+          <span>Showing {start}–{end} of {total.toLocaleString()}</span>
+          <div className="flex items-center gap-2">
+            <Button variant="soft" className="!min-h-9 !px-3 text-xs" disabled={offset === 0} onClick={() => setOffset((o) => Math.max(0, o - LIMIT))}>Previous</Button>
+            <Button variant="soft" className="!min-h-9 !px-3 text-xs" disabled={offset + LIMIT >= total} onClick={() => setOffset((o) => o + LIMIT)}>Next</Button>
+          </div>
+        </div>
+      )}
       <Sheet open={Boolean(open)} onClose={() => setOpen(null)} title={open?.name ?? ''}>
         {open && (
           <div className="space-y-4">
             <div className="rounded-2xl bg-muted p-4">
-              <Row label="Email" value={open.email} /><Row label="Naira balance" value={ngn(open.balance)} /><Row label="Spent in 24h" value={ngn(open.spent24h)} />
+              <Row label="Email" value={open.email ?? 'Wallet account'} /><Row label="Naira balance" value={ngn(open.balance)} /><Row label="Spent in 24h" value={ngn(open.spent24h)} />
               <Row label="Virtual account" value={open.wallet?.accountNumber ?? 'none yet'} mono /><Row label="PIN" value={open.wallet?.pinSet ? (open.wallet.pinLocked ? 'Locked' : 'Set') : 'Not set'} />
               <Row label="Last sign-in" value={open.lastLoginAt ? ago(open.lastLoginAt) : 'never'} />
             </div>
@@ -113,7 +156,13 @@ function Users() {
 function Transactions() {
   const qc = useQueryClient()
   const [status, setStatus] = useState('')
-  const { data } = useQuery({ queryKey: ['a-naira-txns', status], queryFn: () => api<{ transactions: ATxn[] }>(`/api/admin/naira/transactions${status ? `?status=${status}` : ''}`).then((r) => r.transactions), refetchInterval: 5000, placeholderData: keepPreviousData })
+  const { data, refetch, isFetching } = useQuery({
+    queryKey: ['a-naira-txns', status],
+    queryFn: () => api<{ transactions: ATxn[] }>(`/api/admin/naira/transactions${status ? `?status=${status}` : ''}`).then((r) => r.transactions),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    placeholderData: keepPreviousData,
+  })
   const [open, setOpen] = useState<ATxn | null>(null)
   const [note, setNote] = useState('')
   const detail = useQuery({
@@ -128,17 +177,20 @@ function Transactions() {
   const canRefund = open && (open.status === 'processing' || (open.status === 'success' && open.direction === 'debit' && !open.reversed))
   return (
     <>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {['', 'pending_review', 'processing', 'failed', 'success', 'reversed'].map((s) => (
           <button key={s} onClick={() => setStatus(s)} className={cx('min-h-11 shrink-0 rounded-full border px-4 text-sm font-semibold', status === s ? 'border-accent bg-accent text-accent-ink' : 'border-line')}>{s ? (TXN_STATUS[s]?.label ?? s) : 'All'}</button>
         ))}
+        <Button variant="soft" className="ml-auto !min-h-10 !px-4 text-xs" loading={isFetching} onClick={() => void refetch()}>
+          Refresh
+        </Button>
       </div>
       <Card className="overflow-hidden p-2">
         {!data && <ListSkeleton bare rows={4} label="Loading transactions" />}
         {data?.length === 0 && <Empty title="No transactions" />}
         {(data ?? []).map((t) => (
           <button key={t.id} onClick={() => setOpen(t)} className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-muted">
-            <div className="min-w-0"><div className="truncate text-sm font-semibold">{t.title}</div><div className="truncate text-xs text-subtle">{t.email} · {t.reference} · {ago(t.createdAt)}</div></div>
+            <div className="min-w-0"><div className="truncate text-sm font-semibold">{t.title}</div><div className="truncate text-xs text-subtle">{t.email ?? 'Wallet account'} · {t.reference} · {ago(t.createdAt)}</div></div>
             <div className="shrink-0 text-right"><div className="num text-sm font-semibold">{ngn(t.amount)}</div><Badge kind={TXN_STATUS[t.status]?.kind ?? 'info'}>{TXN_STATUS[t.status]?.label ?? t.status}</Badge></div>
           </button>
         ))}
@@ -147,7 +199,7 @@ function Transactions() {
         {open && (
           <div className="space-y-4">
             <div className="rounded-2xl bg-muted p-4">
-              <Row label="Reference" value={open.reference} mono /><Row label="Customer" value={open.email} /><Row label="Type" value={open.type} /><Row label="Amount" value={ngn(open.amount)} /><Row label="Fee" value={ngn(open.fee)} />
+              <Row label="Reference" value={open.reference} mono /><Row label="Customer" value={open.email ?? 'Wallet account'} /><Row label="Type" value={open.type} /><Row label="Amount" value={ngn(open.amount)} /><Row label="Fee" value={ngn(open.fee)} />
               <Row label="Status" value={TXN_STATUS[open.status]?.label ?? open.status} />{open.failureReason && <Row label="Reason" value={open.failureReason} />}
             </div>
             <div>
@@ -179,38 +231,34 @@ function Transactions() {
 }
 
 function P2p() {
-  const { data } = useQuery({ queryKey: ['a-naira-p2p'], queryFn: () => api<{ orders: { id: string; email: string; asset: string; expected: string; status: string; orderStatus: string; mode: string; txHash: string | null; createdAt: number }[] }>('/api/admin/naira/p2p').then((r) => r.orders), refetchInterval: 4000 })
+  const { data, refetch, isFetching } = useQuery({
+    queryKey: ['a-naira-p2p'],
+    queryFn: () => api<{ orders: { id: string; email: string | null; asset: string; expected: string; status: string; orderStatus: string; mode: string; txHash: string | null; createdAt: number }[] }>('/api/admin/naira/p2p').then((r) => r.orders),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  })
   return (
-    <Card className="overflow-hidden p-2">
-      {!data && <ListSkeleton bare rows={3} label="Loading P2P deposits" />}
-      {data?.length === 0 && <Empty title="No P2P deposits yet" />}
-      {(data ?? []).map((o) => (
-        <div key={o.id} className="flex min-h-14 items-center justify-between gap-3 px-3 py-2 text-sm">
-          <div className="min-w-0"><div className="truncate font-semibold">{o.asset} deposit · {o.email}</div><div className="truncate text-xs text-subtle">{o.orderStatus} · {o.mode === 'live' ? 'live testnet' : 'simulated network'} · {ago(o.createdAt)}{o.txHash ? ` · ${o.txHash.slice(0, 12)}…` : ''}</div></div>
-          <div className="shrink-0 text-right"><div className="num font-semibold">{ngn(o.expected)}</div><Badge kind={o.status === 'confirmed' ? 'good' : o.status === 'pending' ? 'info' : o.status === 'expired' ? 'warn' : 'bad'}>{o.status}</Badge></div>
-        </div>
-      ))}
-    </Card>
+    <div className="space-y-3">
+      <div className="flex justify-end">
+        <Button variant="soft" className="!min-h-10 !px-4 text-xs" loading={isFetching} onClick={() => void refetch()}>
+          Refresh
+        </Button>
+      </div>
+      <Card className="overflow-hidden p-2">
+        {!data && <ListSkeleton bare rows={3} label="Loading P2P deposits" />}
+        {data?.length === 0 && <Empty title="No P2P deposits yet" />}
+        {(data ?? []).map((o) => (
+          <div key={o.id} className="flex min-h-14 items-center justify-between gap-3 px-3 py-2 text-sm">
+            <div className="min-w-0"><div className="truncate font-semibold">{o.asset} deposit · {o.email ?? 'Wallet account'}</div><div className="truncate text-xs text-subtle">{o.orderStatus} · {o.mode === 'live' ? 'live testnet' : 'simulated network'} · {ago(o.createdAt)}{o.txHash ? ` · ${o.txHash.slice(0, 12)}…` : ''}</div></div>
+            <div className="shrink-0 text-right"><div className="num font-semibold">{ngn(o.expected)}</div><Badge kind={o.status === 'confirmed' ? 'good' : o.status === 'pending' ? 'info' : o.status === 'expired' ? 'warn' : 'bad'}>{o.status}</Badge></div>
+          </div>
+        ))}
+      </Card>
+    </div>
   )
 }
 
-function Bills() {
-  const { data } = useQuery({ queryKey: ['a-naira-bills'], queryFn: () => api<{ orders: { id: string; reference: string; email: string; category: string; provider: string; product: string | null; customerRef: string | null; amount: string; status: string; providerRef: string | null; createdAt: number }[] }>('/api/admin/naira/bills').then((r) => r.orders), refetchInterval: 5000 })
-  return (
-    <Card className="overflow-hidden p-2">
-      {!data && <ListSkeleton bare rows={3} label="Loading bill orders" />}
-      {data?.length === 0 && <Empty title="No bill orders yet" />}
-      {(data ?? []).map((o) => (
-        <div key={o.id} className="flex min-h-14 items-center justify-between gap-3 px-3 py-2 text-sm">
-          <div className="min-w-0"><div className="truncate font-semibold capitalize">{o.category} · {o.provider}</div><div className="truncate text-xs text-subtle">{o.email} · {o.customerRef ?? ''} · {o.reference} · {ago(o.createdAt)}</div></div>
-          <div className="shrink-0 text-right"><div className="num font-semibold">{ngn(o.amount)}</div><Badge kind={o.status === 'success' ? 'good' : o.status === 'failed' ? 'bad' : 'info'}>{o.status}</Badge></div>
-        </div>
-      ))}
-    </Card>
-  )
-}
-
-interface Cfg { bankTransferFee: string; billFee: string; dailySpendLimit: string; reviewThreshold: string; largeFlag: string; pinLockMinutes: number; velocityBlock: number; velocityFlag: number; gasEstimates: Record<string, string>; gasFeeNgn: Record<string, string>; feeBps: number }
+interface Cfg { bankTransferFee: string; dailySpendLimit: string; reviewThreshold: string; largeFlag: string; pinLockMinutes: number; velocityBlock: number; velocityFlag: number; gasEstimates: Record<string, string>; gasFeeNgn: Record<string, string>; feeBps: number }
 
 function Settings() {
   const qc = useQueryClient()
@@ -233,7 +281,6 @@ function Settings() {
       <p className="mb-4 text-sm text-subtle">Exchange rates for USDC, USDT, BTC and SOL are set in the Rates tab. Everything here takes effect on the next request and is written to the audit log.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Bank transfer fee (₦)" inputMode="decimal" value={v('bankTransferFee')} onChange={set('bankTransferFee')} />
-        <Field label="Bill service fee (₦)" inputMode="decimal" value={v('billFee')} onChange={set('billFee')} />
         <Field label="Daily spend limit per user (₦)" inputMode="decimal" value={v('dailySpendLimit')} onChange={set('dailySpendLimit')} />
         <Field label="Hold transfers for review at or above (₦)" inputMode="decimal" value={v('reviewThreshold')} onChange={set('reviewThreshold')} />
         <Field label="Flag as large at or above (₦)" inputMode="decimal" value={v('largeFlag')} onChange={set('largeFlag')} />
@@ -256,13 +303,40 @@ function Settings() {
   )
 }
 
+interface SecurityData {
+  events: { id: number; at: number; action: string; target: string | null }[]
+  alerts: { id: number; at: number; severity: string; title: string; detail: string }[]
+  ledger: { ok: boolean; entries: number; checkedAt: number } | null
+}
+
 function Security() {
-  const { data } = useQuery({ queryKey: ['a-naira-sec'], queryFn: () => api<{ events: { id: number; at: number; action: string; target: string | null }[]; alerts: { id: number; at: number; severity: string; title: string; detail: string }[]; ledger: { ok: boolean; entries: number } }>('/api/admin/naira/security'), refetchInterval: 6000 })
+  const { data, refetch, isFetching } = useQuery({
+    queryKey: ['a-naira-sec'],
+    queryFn: () => api<SecurityData>('/api/admin/naira/security'),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  })
   return (
     <div className="space-y-4">
-      <Card className="flex items-center justify-between p-4">
-        <div><div className="eyebrow">Ledger integrity</div><div className="text-sm text-subtle">Every transaction nets to zero and cached balances match the entries.</div></div>
-        <Badge kind={data?.ledger.ok ? 'good' : 'bad'}>{data ? (data.ledger.ok ? `Balanced (${data.ledger.entries})` : 'MISMATCH') : '...'}</Badge>
+      <div className="flex justify-end">
+        <Button variant="soft" className="!min-h-10 !px-4 text-xs" loading={isFetching} onClick={() => void refetch()}>
+          Refresh
+        </Button>
+      </div>
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div>
+          <div className="eyebrow">Ledger integrity</div>
+          <div className="text-sm text-subtle">
+            {!data
+              ? 'Loading cached check…'
+              : data.ledger
+                ? `Last checked ${ago(data.ledger.checkedAt)} — run full verification in the Ledger health tab.`
+                : 'Not run yet — run an on-demand check in the Ledger health tab.'}
+          </div>
+        </div>
+        <Badge kind={!data || !data.ledger ? 'info' : data.ledger.ok ? 'good' : 'bad'}>
+          {!data ? '…' : !data.ledger ? 'Not run yet' : data.ledger.ok ? `Balanced (${data.ledger.entries})` : 'MISMATCH'}
+        </Badge>
       </Card>
       <Card className="p-2">
         <div className="eyebrow px-3 pb-1 pt-2">Fraud and security alerts</div>

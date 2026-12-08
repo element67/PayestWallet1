@@ -11,7 +11,7 @@ import { parseError } from '@/lib/format'
 import { useSession } from '@/lib/session'
 import { Button } from './ui'
 
-/** Real USDC transfer on Arc Testnet to the vault. The backend agent detects it independently of this component. */
+/** Real USDC transfer on Arc Mainnet to the vault. The backend agent detects it independently of this component. */
 export function LiveDeposit({ order }: { order: Order }) {
   const { config } = useSession()
   const qc = useQueryClient()
@@ -53,7 +53,7 @@ export function LiveDeposit({ order }: { order: Order }) {
 
   return (
     <div className="rounded-2xl border border-line bg-muted p-4">
-      <div className="text-sm font-semibold">Send {order.cryptoAmount} USDC on Arc Testnet</div>
+      <div className="text-sm font-semibold">Send {order.cryptoAmount} USDC on Arc Mainnet</div>
       <p className="mt-1 text-pretty text-xs text-subtle">
         Approve once in your wallet. The agent sees the transaction as soon as it is broadcast, then pays out when the evidence checks out.
       </p>
@@ -65,7 +65,7 @@ export function LiveDeposit({ order }: { order: Order }) {
           <p className="text-sm text-danger">Switch your wallet to {order.fromAddress} (the address you started this order with).</p>
         ) : (
           <Button onClick={send} loading={isPending || switching || confirming} className="w-full">
-            {wrongChain ? 'Switch to Arc Testnet' : isPending ? 'Confirm in wallet...' : confirming ? 'Broadcast. Waiting...' : hash ? 'Sent' : 'Approve and send'}
+            {wrongChain ? 'Switch to Arc Mainnet' : isPending ? 'Confirm in wallet...' : confirming ? 'Broadcast. Waiting...' : hash ? 'Sent' : 'Approve and send'}
           </Button>
         )}
         {error && <p className="mt-2 text-sm text-danger">{parseError(error)}</p>}

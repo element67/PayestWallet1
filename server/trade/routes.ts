@@ -1,4 +1,4 @@
-/** Trade API: config, balances, quote (no signing), start (PIN), status, resume, history, bridged balances, and the founder's settings. */
+/** Trade API: config, balances, quote (no signing), start (PIN), status, resume, history, bridged balances, and admin trade settings. */
 import { isAddress } from 'viem'
 import { z } from 'zod'
 import { HttpError } from '../auth'
@@ -7,9 +7,9 @@ import { body, route } from '../http'
 import { fromUnits } from '../money'
 import { ensureWallet } from '../wallet/keys'
 import { findTradeChain, tokenBalance, tokensFor, tradeChains } from './chains'
-import { DEFAULT_SLIPPAGE_BPS, MAX_FEE_BPS, MAX_SLIPPAGE_BPS, providerStatus, readTradeSettings, saveTradeFee, saveTradeMode, tradeMode } from './config'
+import { DEFAULT_SLIPPAGE_BPS, MAX_FEE_BPS, MAX_SLIPPAGE_BPS, mainnetIntegrationsEnabled, providerStatus, readTradeSettings, saveTradeFee, saveTradeMode, tradeMode } from './config'
 import { bridgedHoldings } from './holdings'
-import { PROVIDERS } from './router'
+import { activeProviders } from './router'
 import { buildRequest, getTradeOp, listTradeOps, quoteTrade, resumeTrade, startTrade } from './service'
 
 const input = z.object({
@@ -21,18 +21,25 @@ const pin = z.string().regex(/^\d{4}$/, 'PIN must be 4 digits')
 route('GET', '/api/trade/config', 'user', async () => {
   const mode = await tradeMode()
   const chains = tradeChains(mode)
-  // A network is offered for swaps only when some provider can run a swap there.
+  // A network is offered for swaps only when an active provider can actually run a swap there.
   const swapOk = (c: (typeof chains)[number]) => {
     const toks = tokensFor(c, 'swap')
     if (toks.length < 2) return false
     try {
       const req = buildRequest(mode, { kind: 'swap', from: c.id, to: c.id, tokenIn: toks[0].symbol, tokenOut: toks[1].symbol, amount: '1' })
-      return Object.values(PROVIDERS).some((p) => p.unsupported(req, mode) === null)
+      return activeProviders(req).some((p) => p.unsupported(req, mode) === null)
     } catch { return false }
   }
   return {
     mode, testnet: mode === 'testnet', slippage: { defaultBps: DEFAULT_SLIPPAGE_BPS, maxBps: MAX_SLIPPAGE_BPS }, providers: providerStatus(),
-    chains: chains.map((c) => ({ id: c.id, name: c.name, family: c.family, gasSymbol: c.gasSymbol, swap: swapOk(c), swapTokens: swapOk(c) ? tokensFor(c, 'swap').map((t) => ({ symbol: t.symbol, label: t.label, name: t.name })) : [], bridgeTokens: tokensFor(c, 'bridge').map((t) => ({ symbol: t.symbol, label: t.label, name: t.name })) })),
+    chains: chains.map((c) => {
+      const swap = swapOk(c)
+      return {
+        id: c.id, name: c.name, family: c.family, gasSymbol: c.gasSymbol, swap,
+        swapTokens: swap ? tokensFor(c, 'swap').map((t) => ({ symbol: t.symbol, label: t.label, name: t.name })) : [],
+        bridgeTokens: tokensFor(c, 'bridge').map((t) => ({ symbol: t.symbol, label: t.label, name: t.name })),
+      }
+    }),
   }
 }, [60, 60_000])
 
@@ -87,15 +94,18 @@ route('GET', '/api/trade/holdings', 'user', async (c) => {
   return { holdings: await bridgedHoldings({ userId: c.user.id, evm: a.evm, solana: a.solana }) }
 }, [30, 60_000])
 
-/* ---------------- founder settings ---------------- */
+/* ---------------- admin trade settings ---------------- */
 
-route('GET', '/api/admin/trade-settings', 'founder', async () => ({ ...(await readTradeSettings()), maxFeeBps: MAX_FEE_BPS, providers: providerStatus() }))
+route('GET', '/api/admin/trade-settings', 'admin', async () => ({ ...(await readTradeSettings()), maxFeeBps: MAX_FEE_BPS, providers: providerStatus() }))
 
-route('PUT', '/api/admin/trade-settings', 'founder', async (c) => {
+route('PUT', '/api/admin/trade-settings', 'admin', async (c) => {
   const b = body(c, z.object({ mode: z.enum(['testnet', 'mainnet']).optional(), confirmMode: z.boolean().optional(), feeBps: z.number().int().min(0).max(MAX_FEE_BPS).optional(), feeWallet: z.string().max(60).optional() }))
   const before = await readTradeSettings()
   if (b.mode !== undefined && b.mode !== before.mode) {
-    // Switching networks moves real money when the target is mainnet, so the request must say the confirmation was shown and accepted.
+    if (b.mode === 'mainnet' && !mainnetIntegrationsEnabled()) {
+      throw new HttpError(403, 'Mainnet mode is disabled while ENABLE_MAINNET_INTEGRATIONS is off')
+    }
+    // Switching networks requires explicit confirmation from the admin UI.
     if (b.confirmMode !== true) throw new HttpError(400, 'Confirm the network switch first')
     await saveTradeMode(b.mode)
     await audit(c.user.id, 'trade.mode_changed', b.mode, undefined, { from: before.mode, to: b.mode })

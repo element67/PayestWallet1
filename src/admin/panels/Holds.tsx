@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, hasMinRole } from '@/lib/api'
+import { useSession } from '@/lib/session'
 import { ago, ngn } from '@/lib/format'
 import { Badge, Button, Card, Field, ListSkeleton, Segmented } from '@/components/ui'
 import { KIND_LABEL, untilText, type HeldPayout } from '@/components/HeldPayouts'
 
-interface AdminHold extends HeldPayout { userId: string; email: string; name: string; resolvedBy: string | null; ref: string }
+interface AdminHold extends HeldPayout { userId: string; email: string | null; name: string; resolvedBy: string | null; ref: string }
 
 const FILTERS = [
   { value: 'held', label: 'Held' },
@@ -17,6 +18,8 @@ const FILTERS = [
 
 /** First-time counterparty holds: payouts waiting out their cooling period. Founders can release or cancel any of them. */
 export function Holds() {
+  const { user } = useSession()
+  const canAct = user ? hasMinRole(user.role, 'ops') : false
   const [status, setStatus] = useState('held')
   const [cancelling, setCancelling] = useState<string | null>(null)
   const [reason, setReason] = useState('')
@@ -25,7 +28,8 @@ export function Holds() {
     queryKey: ['admin-holds', status],
     queryFn: () => api<{ holds: AdminHold[] }>(`/api/admin/holds${status ? `?status=${status}` : ''}`).then((r) => r.holds),
     placeholderData: keepPreviousData,
-    refetchInterval: 10_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   })
   const done = () => { void qc.invalidateQueries({ queryKey: ['admin-holds'] }); setCancelling(null); setReason('') }
   const fail = (e: unknown) => toast.error(e instanceof ApiError ? e.message : 'That did not work')
@@ -44,7 +48,7 @@ export function Holds() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{KIND_LABEL[h.kind]} to {h.label}</p>
-                  <p className="truncate text-xs text-subtle">{h.name} · {h.email}</p>
+                  <p className="truncate text-xs text-subtle">{h.name} · {h.email ?? 'Wallet account'}</p>
                   <p className="text-xs text-subtle">
                     {ngn(Number(h.amountKobo) / 100)} · started {ago(h.createdAt)}
                     {h.status === 'held' ? ` · sends automatically ${untilText(h.releaseAt)}` : h.resolvedAt ? ` · ${h.status} ${ago(h.resolvedAt)}${h.resolvedBy === 'system' ? ' (timer)' : ''}` : ''}
@@ -53,13 +57,13 @@ export function Holds() {
                 </div>
                 <Badge kind={h.status === 'held' ? 'warn' : h.status === 'released' ? 'good' : 'bad'}>{h.status === 'held' ? 'Held' : h.status === 'released' ? 'Released' : 'Cancelled'}</Badge>
               </div>
-              {h.status === 'held' && cancelling !== h.id && (
+              {canAct && h.status === 'held' && cancelling !== h.id && (
                 <div className="flex gap-2">
                   <Button variant="soft" className="flex-1" loading={release.isPending && release.variables === h.id} onClick={() => release.mutate(h.id)}>Release now</Button>
                   <Button variant="danger" className="flex-1" onClick={() => { setCancelling(h.id); setReason('') }}>Cancel</Button>
                 </div>
               )}
-              {h.status === 'held' && cancelling === h.id && (
+              {canAct && h.status === 'held' && cancelling === h.id && (
                 <div className="space-y-2">
                   <Field label="Reason (the customer sees it)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} />
                   <div className="flex gap-2">

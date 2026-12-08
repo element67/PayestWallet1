@@ -3,7 +3,7 @@
  * transaction agent's rules (token authenticity, unsupported tokens, failures). They never sign or move funds.
  *  - EVM: ERC-20 Transfer logs to any wallet address (all token contracts, so fake tokens are seen), native transfers
  *    by block scan where gas is not USDC, plus receipt tracking for pending sends.
- *  - Solana devnet: new signatures per address. Bitcoin Testnet4: mempool and confirmed transactions per address.
+ *  - Solana mainnet: new signatures per address. Bitcoin mainnet: mempool and confirmed transactions per address.
  */
 import { erc20Abi, getAbiItem, type Hash } from 'viem'
 import { alert, all, get, notify, now, run, uid } from '../db'
@@ -188,7 +188,7 @@ async function setFailed(t: { id: string; user_id: string; type: string; symbol:
   void syncUser(t.user_id)
 }
 
-/* ---------- Solana devnet ---------- */
+/* ---------- Solana mainnet ---------- */
 async function scanSolana(net: NetworkDef) {
   const started = now()
   const wallets = await allAddresses('solana')
@@ -210,7 +210,7 @@ async function scanSolana(net: NetworkDef) {
       if (i < 0) continue
       const delta = BigInt(tx.meta.postBalances[i]) - BigInt(tx.meta.preBalances[i])
       if (delta > 0n) {
-        await recordIncoming({ userId: w.user_id, network: net, tokenAddress: null, symbol: 'SOL', assetKey: 'SOL@solana-devnet', amount: delta, from: keys[0], to: w.address, hash: sig.signature, block: null, confirmations: 1, status: 'confirmed' })
+        await recordIncoming({ userId: w.user_id, network: net, tokenAddress: null, symbol: 'SOL', assetKey: 'SOL@solana', amount: delta, from: keys[0], to: w.address, hash: sig.signature, block: null, confirmations: 1, status: 'confirmed' })
       }
     }
     if (sigs[0]) await setCursor(key, sigs[0].signature)
@@ -218,7 +218,7 @@ async function scanSolana(net: NetworkDef) {
   await state(net.id, wallets.length ? 'live' : 'idle', { head: slot, ms: now() - started, error: wallets.length ? null : 'No wallets yet' })
 }
 
-/* ---------- Bitcoin testnet ---------- */
+/* ---------- Bitcoin mainnet ---------- */
 interface BtcTx { txid: string; vin: { prevout?: { scriptpubkey_address?: string } }[]; vout: { scriptpubkey_address?: string; value: number }[]; status: { confirmed: boolean; block_height?: number } }
 
 async function scanBitcoin(net: NetworkDef) {
@@ -242,7 +242,7 @@ async function scanBitcoin(net: NetworkDef) {
         continue
       }
       await recordIncoming({
-        userId: w.user_id, network: net, tokenAddress: null, symbol: 'BTC', assetKey: 'BTC@bitcoin-testnet', amount: received, from: tx.vin[0]?.prevout?.scriptpubkey_address ?? 'unknown', to: w.address,
+        userId: w.user_id, network: net, tokenAddress: null, symbol: 'BTC', assetKey: 'BTC@bitcoin', amount: received, from: tx.vin[0]?.prevout?.scriptpubkey_address ?? 'unknown', to: w.address,
         hash: tx.txid, block: tx.status.block_height ?? null, confirmations: conf, status: conf > 0 ? 'confirmed' : 'pending',
       })
     }
@@ -271,13 +271,30 @@ function loop(net: NetworkDef, every: number, fn: (n: NetworkDef) => Promise<voi
 
 export function startWalletMonitors() {
   for (const n of NETWORKS) {
-    if (n.family === 'evm') loop(n, n.id === 'arc-testnet' ? 2000 : 4000, scanEvm)
-    if (n.family === 'solana') loop(n, 8000, scanSolana)
-    if (n.family === 'bitcoin') loop(n, 15_000, scanBitcoin)
+    if (n.family === 'evm') loop(n, n.id === 'arc' ? 10_000 : 20_000, scanEvm)
+    if (n.family === 'solana') loop(n, 30_000, scanSolana)
+    if (n.family === 'bitcoin') loop(n, 60_000, scanBitcoin)
   }
-  // Periodic balance verification so displayed balances never drift from the chain.
-  everyTimer('wallet-balance-sync', 30_000, async () => {
-    for (const w of await allAddresses('evm')) void syncUser(w.user_id).catch(() => undefined)
+  // Periodic balance verification for recently active users (last 24h), with bounded concurrency.
+  everyTimer('wallet-balance-sync', 5 * 60_000, async () => {
+    const active = await all<{ user_id: string }>(
+      `SELECT DISTINCT w.user_id
+         FROM wallets w
+         JOIN users u ON u.id = w.user_id
+        WHERE u.last_login_at > ?`,
+      now() - 86_400_000,
+    )
+    if (active.length === 0) return
+    const CONCURRENCY = 3
+    let idx = 0
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, active.length) }, async () => {
+        while (idx < active.length) {
+          const userId = active[idx++].user_id
+          await syncUser(userId).catch(() => undefined)
+        }
+      }),
+    )
   })
 }
 

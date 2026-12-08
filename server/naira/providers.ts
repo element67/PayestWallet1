@@ -1,11 +1,11 @@
 /**
- * Provider adapters for the Naira wallet. Everything here is a clearly labelled SANDBOX simulation:
- * no bank, telco, utility or airline is contacted and no real money moves. Each adapter implements a small
- * interface, so a production provider can be swapped in without touching the wallet, ledger or UI.
+ * Provider adapter for the Naira wallet. Everything here is a clearly labelled SANDBOX simulation:
+ * no bank is contacted and no real money moves. The adapter implements a small interface,
+ * so a production provider can be swapped in without touching the wallet, ledger or UI.
  *
  * Deterministic test hooks (documented in the UI):
- *  - account / meter / phone / smartcard numbers ending in 0000 are "not found" at verification
- *  - numbers ending in 9999 verify fine but the provider rejects the payment, which triggers an automatic reversal
+ *  - account numbers ending in 0000 are "not found" at verification
+ *  - account numbers ending in 9999 verify fine but the provider rejects the transfer, triggering an automatic reversal
  */
 import { createHash } from 'node:crypto'
 import { CONFIG } from '../config'
@@ -49,30 +49,5 @@ export const bankProvider = {
   transfer(reference: string, bankCode: string, accountNumber: string): { ok: boolean; providerRef?: string; reason?: string } {
     if (accountNumber.endsWith('9999')) return { ok: false, reason: 'The beneficiary bank rejected the transfer (sandbox failure test).' }
     return { ok: true, providerRef: `SBX-BANK-${hash(reference + bankCode + accountNumber).toString('hex').slice(0, 12).toUpperCase()}` }
-  },
-}
-
-export const billProvider = {
-  id: 'sandbox-bills',
-  label: 'Sandbox bill provider (simulated)',
-  validate(category: string, provider: string, ref: string): { name: string; detail?: string } | null {
-    if (!ref || ref.endsWith('0000')) return null
-    const name = pick(NAMES, `${category}:${provider}:${ref}`)
-    const detail = category === 'electricity' ? `${pick(['12 Adeola Odeku Street', '5 Ahmadu Bello Way', '24 Okpara Avenue', '9 Aminu Kano Crescent'], ref)} (sandbox address)` : undefined
-    return { name, detail }
-  },
-  purchase(reference: string, category: string, provider: string, ref: string, amountKobo: bigint, variant?: string): { ok: boolean; providerRef?: string; reason?: string; token?: string; units?: string } {
-    if (ref.endsWith('9999')) return { ok: false, reason: 'The provider could not complete this payment (sandbox failure test).' }
-    const providerRef = `SBX-BILL-${hash(reference + ref).toString('hex').slice(0, 12).toUpperCase()}`
-    if (category === 'electricity' && variant === 'prepaid') {
-      const digits = Array.from(hash(`token:${reference}`)).map((b) => b % 10).join('').slice(0, 20)
-      const units = (Number(amountKobo) / 100 / 68).toFixed(1) // illustrative sandbox tariff
-      return { ok: true, providerRef, token: digits.match(/.{4}/g)?.join('-'), units }
-    }
-    if (category === 'education') {
-      const pin = Array.from(hash(`pin:${reference}`)).map((b) => b % 10).join('').slice(0, 12)
-      return { ok: true, providerRef, token: pin.match(/.{4}/g)?.join('-') }
-    }
-    return { ok: true, providerRef }
   },
 }

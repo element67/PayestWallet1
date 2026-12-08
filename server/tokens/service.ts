@@ -1,7 +1,6 @@
 /** Token registry: queries for users, admin changes with validation, and the glue that keeps the wallet and exchange in step. */
 import { getAddress, isAddress } from 'viem'
 import { HttpError } from '../auth'
-import { CONFIG } from '../config'
 import { all, audit, get, now, run } from '../db'
 import { balancesFor } from '../ledger'
 import { fromUnits } from '../money'
@@ -31,7 +30,7 @@ async function loadTradable() {
   }
 }
 
-/** Tokens for users: active tokens with their ACTIVE deployments only. Mainnet and unverified rows are never exposed here. */
+/** Tokens for users: active tokens with their ACTIVE deployments only. Unverified rows are never exposed here. */
 export async function listTokens(networkId?: string) {
   await loadTradable()
   const tokens = await all<TokenRow>('SELECT * FROM tokens WHERE is_active=1 ORDER BY sort, symbol')
@@ -75,7 +74,7 @@ export async function userTokenBalances(userId: string) {
 
 /* ---------------- admin ---------------- */
 
-/** Everything the registry holds, including inactive, unverified and mainnet reference rows. */
+/** Everything the registry holds, including inactive, unverified and testnet reference rows. */
 export async function adminTokens() {
   await loadTradable()
   const deps = await all<DepRow>('SELECT * FROM token_networks ORDER BY id')
@@ -97,7 +96,7 @@ export async function syncExchangeAssets() {
   const t = now()
   for (const tok of await all<TokenRow>('SELECT * FROM tokens WHERE is_active=1')) {
     if (await get('SELECT 1 FROM assets WHERE symbol=?', tok.symbol)) continue
-    const first = await get<DepRow>('SELECT * FROM token_networks WHERE symbol=? AND is_testnet=1 AND is_active=1 ORDER BY id LIMIT 1', tok.symbol)
+    const first = await get<DepRow>('SELECT * FROM token_networks WHERE symbol=? AND is_testnet=0 AND is_active=1 ORDER BY id LIMIT 1', tok.symbol)
     if (!first) continue
     await run(
       `INSERT OR IGNORE INTO assets(symbol,name,chain,kind,contract,decimals,enabled,monitoring,buy_rate_kobo,sell_rate_kobo,min_ngn_kobo,max_ngn_kobo,updated_at)
@@ -174,8 +173,6 @@ export async function setDeploymentActive(actor: string, symbol: string, network
   const d = await get<DepRow>('SELECT * FROM token_networks WHERE symbol=? AND network_id=?', symbol, networkId)
   if (!d) throw new HttpError(404, 'That token is not registered on this network')
   if (active) {
-    // Sandbox rules, enforced here and not only in the UI: verified testnet deployments only.
-    if (!d.is_testnet && (CONFIG.paymentMode === 'SANDBOX' || CONFIG.realMoney === false)) throw new HttpError(403, 'Mainnet tokens cannot be enabled while the platform is in sandbox mode')
     if (!d.verified) throw new HttpError(400, 'This contract has not been verified on-chain yet, so it cannot be enabled')
   }
   // 'admin' source stops the background verifier from switching it back on by itself.

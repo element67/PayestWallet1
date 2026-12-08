@@ -100,7 +100,7 @@ export function Send({ data, initialTo }: { data: CryptoOverview; initialTo?: st
           </div>
         </div>
         <Field label="Recipient address" value={to} onChange={(e) => setTo(e.target.value)} placeholder={net.family === 'evm' ? '0x...' : 'Address'} className="mono !text-xs" autoComplete="off" spellCheck={false} />
-        <Field label={`Amount (${asset?.symbol})`} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ''))} hint={asset?.balance !== null ? `Available ${mask(crypto(asset?.balance ?? '0'))} ${asset?.symbol}${net.id === 'arc-testnet' ? ' (gas is paid in USDC from the same balance)' : ''}` : undefined} />
+        <Field label={`Amount (${asset?.symbol})`} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ''))} hint={asset?.balance !== null ? `Available ${mask(crypto(asset?.balance ?? '0'))} ${asset?.symbol}${net.id === 'arc' ? ' (gas is paid in USDC from the same balance)' : ''}` : undefined} />
         <Button className="w-full" disabled={!net.canSend || !to || !amount || Number(amount) <= 0} loading={prepare.isPending} onClick={() => prepare.mutate()}>Review transfer</Button>
       </Card>
     </div>

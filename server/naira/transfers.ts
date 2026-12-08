@@ -86,7 +86,7 @@ export async function searchRecipient(user: User, q: string) {
   if (term.length < 3) throw new HttpError(400, 'Enter a full username or phone number')
   const phone = normalizePhone(q)
   const r = await get<{ id: string; name: string; username: string | null; phone: string | null }>(
-    "SELECT id, name, username, phone FROM users WHERE status='active' AND (lower(username)=? OR (?::text IS NOT NULL AND phone=?)) LIMIT 1", term, phone, phone,
+    "SELECT id, name, username, phone FROM users WHERE status='active' AND (lower(username)=? OR (? IS NOT NULL AND phone=?)) LIMIT 1", term, phone, phone,
   )
   if (!r || r.id === user.id) throw new HttpError(404, 'No Payest Wallet user found with that username or phone number')
   return { id: r.id, name: r.name, username: r.username, phoneMasked: r.phone ? `${r.phone.slice(0, 4)}•••${r.phone.slice(-3)}` : null }

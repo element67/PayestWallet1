@@ -99,7 +99,7 @@ export async function adminOverview() {
     onchainVaultBalance(),
     n('SELECT COUNT(*) c FROM alerts WHERE resolved=0'),
     all<{ d: string; c: number }>(
-      "SELECT to_char(to_timestamp(created_at/1000) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d, COUNT(*) AS c FROM orders WHERE created_at>? GROUP BY 1 ORDER BY 1", now() - 7
+      "SELECT date(created_at / 1000, 'unixepoch') AS d, COUNT(*) AS c FROM orders WHERE created_at>? GROUP BY d ORDER BY d", now() - 7 * 86_400_000
     ),
   ])
   const volume = completedRows.reduce((s, r) => s + BigInt(r.gross_kobo), 0n)

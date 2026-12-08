@@ -2,9 +2,26 @@
 import { z } from 'zod'
 import { CONFIG } from './config'
 import { createQuote, getAsset, listAssets, price } from './assets'
-import { HttpError, createSession, destroySession, devPreviewUser, login, publicUser, register } from './auth'
+import {
+  HttpError,
+  createSession,
+  destroySession,
+  devPreviewUser,
+  googleLogin,
+  linkSiweWallet,
+  listIdentities,
+  login,
+  publicUser,
+  register,
+  rotateSession,
+  sessionTtlForRole,
+  siweLogin,
+  unlinkSiweWallet,
+} from './auth'
 import { all, get, now, run, setting, uid, audit } from './db'
-import { assertSameOrigin, body, route } from './http'
+import { isFirebaseAuthEnabled } from './firebase'
+import { assertSameOrigin, body, clearSessionCookie, jsonWithCookie, route, sessionCookie } from './http'
+import { issueSiweNonce } from './siwe'
 import { balancesFor } from './ledger'
 import { fromUnits } from './money'
 import { createOrder, getOrder, failOrder, handlePaymentEvent } from './orders'
@@ -15,8 +32,21 @@ import { simulateDeposit } from './chain/sim'
 import { assetView, orderView } from './views'
 import { assertOrderConfirmed } from './orderGuards'
 import { vaultAddressArc } from './vault'
-import { rotateSession } from './auth'
 import { isHash } from 'viem'
+
+const HOST_HEADER = /^[a-zA-Z0-9.\-:[\]]+$/
+
+function requestDomain(req: Request, url: URL): string {
+  const configured = (process.env.SIWE_DOMAIN ?? CONFIG.siwe.domain ?? '').trim()
+  if (configured) return configured
+  if (CONFIG.trustProxy) {
+    const fwd = (req.headers.get('x-forwarded-host') ?? '').split(',')[0]?.trim() ?? ''
+    if (fwd && HOST_HEADER.test(fwd)) return fwd
+  }
+  const host = (req.headers.get('host') ?? '').trim()
+  if (host && HOST_HEADER.test(host)) return host
+  return url.host
+}
 
 const amountStr = z.string().regex(/^\d+(\.\d+)?$/, 'Enter a valid amount').max(30)
 
@@ -24,8 +54,9 @@ route('GET', '/api/health', 'public', () => ({ ok: true, time: now() }))
 
 route('GET', '/api/config', 'public', async () => ({
   devPreview: CONFIG.devPreview,
-  realMoney: CONFIG.realMoney, paymentMode: CONFIG.paymentMode,
-  realMoneyRequested: CONFIG.realMoneyRequested,
+  realMoney: CONFIG.realMoney,
+  paymentMode: CONFIG.paymentMode,
+  mainnetIntegrations: CONFIG.mainnetIntegrations,
   sandbox: true,
   chainId: CONFIG.arc.chainId,
   usdcAddress: CONFIG.arc.usdcAddress,
@@ -33,24 +64,79 @@ route('GET', '/api/config', 'public', async () => ({
   vaultConfigured: Boolean(await vaultAddressArc()),
   feeBps: Number(await setting('fee_bps')),
   paused: await setting('platform_paused') === 'true',
+  auth: {
+    google: isFirebaseAuthEnabled(),
+    siwe: true,
+    password: true,
+  },
 }))
 
 const creds = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) })
 route('POST', '/api/auth/register', 'public', async (c) => {
+  assertSameOrigin(c.req)
   const b = body(c, creds.extend({ name: z.string().min(1).max(80) }))
   const u = await register(b.email, b.name, b.password)
-  return { token: await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? ''), user: publicUser(u) }
+  const token = await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? '', 'password')
+  return jsonWithCookie({ user: publicUser(u) }, sessionCookie(token, sessionTtlForRole(u.role), c.req))
 }, [10, 3_600_000])
 
 // Sign in with an email address or a username.
 const loginCreds = z.object({ email: z.string().trim().min(2).max(200), password: z.string().min(1).max(200) })
 route('POST', '/api/auth/login', 'public', async (c) => {
+  assertSameOrigin(c.req)
   const b = body(c, loginCreds)
   const per = rateLimit(`login:${b.email.toLowerCase()}`, 8, 900_000)
   if (!per.ok) throw new HttpError(429, 'Too many attempts for this account. Try again later.')
   const u = await login(b.email, b.password)
-  return { token: await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? ''), user: publicUser(u) }
+  const token = await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? '', 'password')
+  return jsonWithCookie({ user: publicUser(u) }, sessionCookie(token, sessionTtlForRole(u.role), c.req))
 }, [20, 900_000])
+
+route('POST', '/api/auth/google', 'public', async (c) => {
+  assertSameOrigin(c.req)
+  const b = body(c, z.object({ idToken: z.string().min(10).max(16_384) }))
+  const u = await googleLogin(b.idToken)
+  const token = await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? '', 'google')
+  return jsonWithCookie({ user: publicUser(u) }, sessionCookie(token, sessionTtlForRole(u.role), c.req))
+}, [20, 900_000])
+
+route('GET', '/api/auth/siwe/nonce', 'public', async (c) => await issueSiweNonce(c.ip), [30, 60_000])
+
+const siwePayload = z.object({
+  message: z.string().min(20).max(4096),
+  signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, 'Invalid wallet signature').max(2048),
+})
+
+route('POST', '/api/auth/siwe/verify', 'public', async (c) => {
+  assertSameOrigin(c.req)
+  const b = body(c, siwePayload)
+  const { user, address, firebaseCustomToken } = await siweLogin({
+    message: b.message,
+    signature: b.signature,
+    expectedDomain: requestDomain(c.req, c.url),
+  })
+  const token = await createSession(user.id, c.ip, c.req.headers.get('user-agent') ?? '', 'siwe')
+  return jsonWithCookie(
+    { user: publicUser(user), address, firebaseCustomToken },
+    sessionCookie(token, sessionTtlForRole(user.role), c.req),
+  )
+}, [20, 900_000])
+
+route('POST', '/api/auth/siwe/link', 'user', async (c) => {
+  const b = body(c, siwePayload)
+  return await linkSiweWallet(c.user.id, {
+    message: b.message,
+    signature: b.signature,
+    expectedDomain: requestDomain(c.req, c.url),
+  })
+}, [10, 300_000])
+
+route('DELETE', '/api/auth/siwe/link/:address', 'user', async (c) => {
+  await unlinkSiweWallet(c.user.id, c.params.address)
+  return { ok: true }
+}, [10, 300_000])
+
+route('GET', '/api/auth/identities', 'user', async (c) => await listIdentities(c.user.id))
 
 route('POST', '/api/auth/dev-session', 'public', async (c) => {
   // A page on another site must never be able to mint a founder session for a developer's local instance.
@@ -58,18 +144,19 @@ route('POST', '/api/auth/dev-session', 'public', async (c) => {
   const b = body(c, z.object({ role: z.enum(['user', 'founder']) }))
   const u = await devPreviewUser(b.role)
   await audit(u.id, 'auth.dev_preview_session', u.id)
-  return { token: await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? ''), user: publicUser(u) }
+  const token = await createSession(u.id, c.ip, c.req.headers.get('user-agent') ?? '', 'dev')
+  return jsonWithCookie({ user: publicUser(u) }, sessionCookie(token, sessionTtlForRole(u.role), c.req))
 }, [30, 60_000])
 
 route('POST', '/api/auth/rotate', 'user', async (c) => {
   const token = await rotateSession(c.token, c.ip)
   if (!token) throw new HttpError(401, 'Session expired')
-  return { token }
+  return jsonWithCookie({ ok: true }, sessionCookie(token, sessionTtlForRole(c.user.role), c.req))
 }, [10, 60_000])
 
 route('POST', '/api/auth/logout', 'user', async (c) => {
   await destroySession(c.token)
-  return { ok: true }
+  return jsonWithCookie({ ok: true }, clearSessionCookie(c.req))
 })
 route('GET', '/api/me', 'user', (c) => ({ user: publicUser(c.user) }))
 
@@ -157,7 +244,7 @@ route('POST', '/api/sandbox/pay', 'user', async (c) => {
 
 
 
-route('POST', '/webhooks/payments', 'public', async (c) => {
+route('POST', '/api/webhooks/payments', 'public', async (c) => {
   const v = await verifyWebhook(c.raw, c.req.headers.get('x-signature'))
   if (!v.ok) {
     await audit(null, 'webhook.rejected', 'payments', undefined, { reason: v.reason })

@@ -5,7 +5,7 @@ import { HttpError } from '../auth'
 import { alert, audit, get, now, notify, run, setting } from '../db'
 import { fromUnits } from '../money'
 import { balanceOf } from '../ledger'
-import { sha256 } from '../security'
+import { KEYS, hashSecret, safeEqual, sha256, verifySecret } from '../security'
 
 export interface NairaWallet {
   user_id: string
@@ -44,7 +44,9 @@ export async function ensureNairaWallet(userId: string): Promise<NairaWallet> {
 
 /* ---------------- PIN ---------------- */
 
-const pinMaterial = (userId: string, pin: string) => createHmac('sha256', CONFIG.encryptionKey).update(`${userId}:${pin}`).digest('hex')
+const pinMaterial = (userId: string, pin: string) => createHmac('sha256', KEYS.pinHmac).update(`${userId}:${pin}`).digest('hex')
+/** Legacy pre-HKDF HMAC key tried solely to transparently migrate existing `$argon2id$` PIN hashes on verify. */
+const legacyPinMaterial = (userId: string, pin: string) => createHmac('sha256', CONFIG.encryptionKey).update(`${userId}:${pin}`).digest('hex')
 const WEAK = new Set(['0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321', '0123', '3210', '1212', '2580'])
 
 export function assertPinFormat(pin: unknown): asserts pin is string {
@@ -59,7 +61,8 @@ export async function setPin(userId: string, pin: string, currentPin?: string) {
     if (!currentPin) throw new HttpError(400, 'Enter your current PIN to change it')
     await verifyPin(userId, currentPin)
   }
-  await run('UPDATE naira_wallets SET pin_hash=?, pin_set_at=?, pin_attempts=0, pin_locked_until=NULL WHERE user_id=?', Bun.password.hashSync(pinMaterial(userId, pin), { algorithm: 'argon2id' }), now(), userId)
+  const hashed = await hashSecret(pinMaterial(userId, pin))
+  await run('UPDATE naira_wallets SET pin_hash=?, pin_set_at=?, pin_attempts=0, pin_locked_until=NULL WHERE user_id=?', hashed, now(), userId)
   await audit(userId, w.pin_hash ? 'security.pin_changed' : 'security.pin_set', userId)
   await notify(userId, 'security', w.pin_hash ? 'Transaction PIN changed' : 'Transaction PIN created', 'If this was not you, freeze your wallet and contact support.')
 }
@@ -72,8 +75,23 @@ export async function verifyPin(userId: string, pin: unknown): Promise<void> {
   if (w.pin_locked_until && w.pin_locked_until > now()) {
     throw new HttpError(423, `Too many wrong PIN attempts. Try again in ${Math.ceil((w.pin_locked_until - now()) / 60000)} minutes, or reset your PIN.`, { code: 'PIN_LOCKED', lockedUntil: w.pin_locked_until })
   }
-  if (Bun.password.verifySync(pinMaterial(userId, pin), w.pin_hash)) {
-    if (w.pin_attempts) await run('UPDATE naira_wallets SET pin_attempts=0, pin_locked_until=NULL WHERE user_id=?', userId)
+  const material = pinMaterial(userId, pin)
+  let checked = await verifySecret(material, w.pin_hash)
+  let migratedLegacy = false
+  if (!checked.ok && w.pin_hash.startsWith('$argon2id$')) {
+    const legacy = await verifySecret(legacyPinMaterial(userId, pin), w.pin_hash)
+    if (legacy.ok) {
+      checked = { ok: true, needsRehash: true }
+      migratedLegacy = true
+    }
+  }
+  if (checked.ok) {
+    if (checked.needsRehash || migratedLegacy) {
+      const upgraded = await hashSecret(material)
+      await run('UPDATE naira_wallets SET pin_hash=?, pin_attempts=0, pin_locked_until=NULL WHERE user_id=?', upgraded, userId)
+    } else if (w.pin_attempts) {
+      await run('UPDATE naira_wallets SET pin_attempts=0, pin_locked_until=NULL WHERE user_id=?', userId)
+    }
     return
   }
   // Counted atomically in the database, so parallel wrong guesses cannot undercount.
@@ -91,12 +109,16 @@ export async function verifyPin(userId: string, pin: unknown): Promise<void> {
   throw new HttpError(401, `Wrong PIN. ${MAX_PIN_ATTEMPTS - attempts} attempt${MAX_PIN_ATTEMPTS - attempts === 1 ? '' : 's'} left.`, { code: 'PIN_WRONG', attemptsLeft: MAX_PIN_ATTEMPTS - attempts })
 }
 
-/** Reset: a one-time code is delivered through the notification channel (sandbox; a production build sends SMS or email). */
+/** Reset: a one-time code is delivered through the in-app notification channel (SANDBOX only; production requires out-of-band SMS/email). */
 export async function requestPinReset(userId: string) {
+  if (CONFIG.realMoney || CONFIG.paymentMode !== 'SANDBOX') {
+    throw new HttpError(503, 'Out-of-band PIN reset delivery is not configured')
+  }
   await ensureNairaWallet(userId)
   const otp = String(randomInt(0, 1_000_000)).padStart(6, '0')
   await run('UPDATE naira_wallets SET reset_otp_hash=?, reset_otp_expires=?, reset_otp_attempts=0 WHERE user_id=?', sha256(`${userId}:${otp}`), now() + 10 * 60_000, userId)
-  await audit(userId, 'security.pin_reset_requested', userId)
+  await audit(userId, 'security.pin_reset_requested', userId, undefined, { channel: 'sandbox_notification' })
+  console.warn('[naira/wallet] SANDBOX PIN reset code delivered via in-app notification', { userId })
   await notify(userId, 'security', 'PIN reset code (sandbox)', `Your one-time code is ${otp}. It expires in 10 minutes. In production this arrives by SMS or email.`)
 }
 
@@ -106,13 +128,14 @@ export async function confirmPinReset(userId: string, otp: string, newPin: strin
   const w = await ensureNairaWallet(userId)
   if (!w.reset_otp_hash || !w.reset_otp_expires || w.reset_otp_expires < now()) throw new HttpError(400, 'That code expired. Request a new one.')
   if (w.reset_otp_attempts >= 5) throw new HttpError(429, 'Too many wrong codes. Request a new one.')
-  if (sha256(`${userId}:${otp.trim()}`) !== w.reset_otp_hash) {
+  if (!safeEqual(sha256(`${userId}:${otp.trim()}`), w.reset_otp_hash)) {
     await run('UPDATE naira_wallets SET reset_otp_attempts=reset_otp_attempts+1 WHERE user_id=?', userId)
     throw new HttpError(400, 'Wrong code')
   }
+  const hashed = await hashSecret(pinMaterial(userId, newPin))
   await run(
     'UPDATE naira_wallets SET pin_hash=?, pin_set_at=?, pin_attempts=0, pin_locked_until=NULL, reset_otp_hash=NULL, reset_otp_expires=NULL WHERE user_id=?',
-    Bun.password.hashSync(pinMaterial(userId, newPin), { algorithm: 'argon2id' }), now(), userId,
+    hashed, now(), userId,
   )
   await audit(userId, 'security.pin_reset', userId)
   await notify(userId, 'security', 'Transaction PIN reset', 'Your PIN was reset with a one-time code.')
@@ -125,7 +148,7 @@ export async function assertOperational(userId: string) {
   if (w.status === 'frozen') throw new HttpError(403, 'Your wallet is frozen. Contact support.', { code: 'FROZEN' })
 }
 
-const DEBIT_TYPES = "('bank_transfer','internal_transfer','bill','flight','shopping')"
+const DEBIT_TYPES = "('bank_transfer','internal_transfer')"
 
 /** Rolling 24h total of money that left the wallet (amount + fee), excluding failed and reversed. */
 export async function spentLast24h(userId: string): Promise<bigint> {
@@ -179,7 +202,7 @@ export async function walletView(userId: string) {
     pin: { set: Boolean(w.pin_hash), lockedUntil: w.pin_locked_until && w.pin_locked_until > now() ? w.pin_locked_until : null },
     profile: { username: u?.username ?? null, phone: u?.phone ?? null },
     limits: { daily: fromUnits(limit, 2), spent24h: fromUnits(spent, 2), remaining: fromUnits(limit > spent ? limit - spent : 0n, 2) },
-    fees: { bankTransfer: fromUnits(BigInt(await setting('bank_transfer_fee_kobo')), 2), bill: fromUnits(BigInt(await setting('bill_fee_kobo')), 2) },
+    fees: { bankTransfer: fromUnits(BigInt(await setting('bank_transfer_fee_kobo')), 2) },
     mode: 'SANDBOX',
   }
 }

@@ -14,27 +14,26 @@ const isProd = process.env.NODE_ENV === 'production'
 
 /**
  * Who may show this app inside a frame. Everyone else is refused, which stops click-jacking (another site putting an invisible
- * copy of the app over its own buttons). The Arc Studio preview is a frame, so *.arc.io is allowed; add your own hosts with
- * FRAME_ANCESTORS (comma separated, for example https://app.example.com).
+ * copy of the app over its own buttons). Add extra hosts with FRAME_ANCESTORS (comma separated, e.g. https://app.example.com).
  */
-const frameAncestors = ["'self'", 'https://*.arc.io', 'https://arc.io', ...(process.env.FRAME_ANCESTORS ?? '').split(',').map((h) => h.trim()).filter(Boolean)]
+const frameAncestors = ["'self'", ...(process.env.FRAME_ANCESTORS ?? '').split(',').map((h) => h.trim()).filter(Boolean)]
 
 /**
  * Content Security Policy: the browser only runs scripts, styles, fonts and images from the places listed here, and only talks to
  * HTTPS or secure WebSocket addresses. Next.js and the early light/dark script write small inline scripts, so inline scripts are
- * allowed, but eval, plugins (object), other sites' frames and foreign form targets are not. Only sent in production: the
- * development server needs eval for hot reload.
+ * allowed, and Google/Firebase Auth popup scripts and frames are permitted; eval, plugins (object) and foreign form targets are
+ * blocked. Only sent in production: the development server needs eval for hot reload.
  */
 const csp = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "connect-src 'self' https: wss:",
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
-  "frame-src 'none'",
+  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -59,24 +58,23 @@ const nextConfig = {
   reactStrictMode: true,
   // Type checking is its own step (`bun run typecheck`, part of `bun run check`). Running it again inside the build needs more memory than small machines have.
   typescript: { ignoreBuildErrors: true },
-  experimental: { webpackMemoryOptimizations: true, optimizePackageImports: ['@web3icons/react', 'lucide-react', 'wagmi', 'viem', 'connectkit', 'framer-motion'] },
+  experimental: { webpackMemoryOptimizations: true, optimizePackageImports: ['@web3icons/react', 'lucide-react', 'wagmi', 'viem', 'connectkit'] },
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }]
   },
   // This project, not a lockfile found in a parent folder, is the root.
   outputFileTracingRoot: process.cwd(),
-  // Dev only: hosts allowed to load the dev server's own assets (the Arc Studio preview is served from a generated host).
-  allowedDevOrigins: ['*.preview.studio.arc.io', '*.studio.arc.io', ...(process.env.ALLOWED_DEV_ORIGINS ?? '').split(',').map((h) => h.trim()).filter(Boolean)],
+  // Dev only: extra hosts allowed to load the dev server's own assets (comma separated in ALLOWED_DEV_ORIGINS).
+  allowedDevOrigins: (process.env.ALLOWED_DEV_ORIGINS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
   // Server-side packages that must load as plain Node modules rather than being bundled.
-  serverExternalPackages: ['postgres', 'pino-pretty', '@circle-fin/app-kit', '@circle-fin/adapter-viem-v2', '@circle-fin/bridge-kit'],
+  serverExternalPackages: ['@libsql/client', 'pino-pretty', '@circle-fin/app-kit', '@circle-fin/adapter-viem-v2', '@circle-fin/bridge-kit'],
   webpack: (config, { dev }) => {
-    // Arc Studio rewrites traces.jsonl and console.jsonl in the project root, and the database and contract build
-    // output change while the app runs. Watching them would recompile the app in a loop.
+    // Ignore local database, logs, tests and utility scripts in dev so writes do not trigger rebuild loops.
     if (dev) {
       config.watchOptions = {
         ...config.watchOptions,
-        ignored: ['**/node_modules/**', '**/.git/**', '**/.next/**', '**/data/**', '**/contracts/**', '**/*.jsonl', '**/arc-studio-plans/**', '**/tests/**', '**/scripts/**', '**/supabase/**'],
+        ignored: ['**/node_modules/**', '**/.git/**', '**/.next/**', '**/data/**', '**/*.jsonl', '**/tests/**', '**/scripts/**'],
       }
     }
     // Optional wallet-SDK peers that wagmi's connector barrel mentions but this app never uses.

@@ -22,7 +22,8 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
   const { data } = useQuery({
     queryKey: ['crypto-tx', id],
     queryFn: () => api<{ tx: CryptoTx; decisions: { at: number; decision: string; reasons: string[] }[] }>(`/api/crypto/txs/${id}`),
-    refetchInterval: 3000,
+    refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
   })
   const t = data?.tx
   return (

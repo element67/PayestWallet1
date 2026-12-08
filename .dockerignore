@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+data
+*.jsonl
+tests
+docs
+coverage
+.turbo
+recovery_file*
+recovery-audit.log

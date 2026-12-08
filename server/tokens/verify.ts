@@ -7,20 +7,20 @@ import { regNetwork } from './networks'
 
 const clients = new Map<string, PublicClient>()
 function clientFor(networkId: string): PublicClient {
-  if (networkId === 'arc-testnet') return arcClient() as PublicClient
+  if (networkId === 'arc') return arcClient() as PublicClient
   const hit = clients.get(networkId)
   if (hit) return hit
   const net = regNetwork(networkId)
   const chain = net?.chainId ? getChain(net.chainId) : undefined
   if (!chain) throw new Error(`No RPC for ${networkId}`)
-  // A provider you control can be set per chain, for example RPC_URL_Arbitrum_Sepolia. The default is the chain registry's public RPC.
+  // A provider you control can be set per chain, for example RPC_URL_Arbitrum. The default is the chain registry's public RPC.
   const key = `RPC_URL_${networkId.split('-').map((p) => p[0].toUpperCase() + p.slice(1)).join('_')}`
   const c = createPublicClient({ transport: http(process.env[key] || chain.rpcUrls[0], { timeout: 8000, retryCount: 1 }) }) as PublicClient
   clients.set(networkId, c)
   return c
 }
 
-/** Canonical testnet wrapper symbols that may stand in for a registry symbol. Everything else must match exactly. */
+/** Canonical wrapper symbols that may stand in for a registry symbol. Everything else must match exactly. */
 const SYMBOL_ALIASES: Record<string, readonly string[]> = {
   USDC: ['usdc.e', 'usdbc'],
   WETH: ['weth9'],
@@ -53,7 +53,7 @@ export async function verifyOnChain(networkId: string, contract: string, symbol:
   }
 }
 
-/** Checks every unverified contract in the background. Testnet seed rows are switched on once they pass; nothing else changes. */
+/** Checks every unverified contract in the background. Mainnet seed rows are switched on once they pass; nothing else changes. */
 export async function verifyPending(onChange: () => void | Promise<void>) {
   const rows = await all<{ id: number; symbol: string; network_id: string; contract: string; decimals: number; is_testnet: number; source: string }>(
     "SELECT id, symbol, network_id, contract, decimals, is_testnet, source FROM token_networks WHERE verified=0 AND contract IS NOT NULL AND source IN ('seed','admin')",
@@ -66,8 +66,8 @@ export async function verifyPending(onChange: () => void | Promise<void>) {
     for (const r of list) {
       const res = await verifyOnChain(r.network_id, r.contract, r.symbol, r.decimals)
       if (res.ok) {
-        // Only untouched seed rows are switched on automatically, and only on testnets (sandbox mode).
-        await run('UPDATE token_networks SET verified=1, verified_at=?, verify_note=?, is_active=CASE WHEN source=? AND is_testnet=1 THEN 1 ELSE is_active END WHERE id=?', now(), res.note, 'seed', r.id)
+        // Only untouched seed rows are switched on automatically, and only on mainnets.
+        await run('UPDATE token_networks SET verified=1, verified_at=?, verify_note=?, is_active=CASE WHEN source=? AND is_testnet=0 THEN 1 ELSE is_active END WHERE id=?', now(), res.note, 'seed', r.id)
         changed = true
         await onChange()
       } else {

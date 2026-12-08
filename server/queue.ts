@@ -1,26 +1,51 @@
-/** Durable job queue (SQLite). Jobs are unique by key, retried with backoff, and dead-lettered with an alert. */
+/** Durable job queue (SQLite / libSQL). Jobs are unique by key, retried with backoff, and dead-lettered with an alert. */
 import { alert, all, now, run } from './db'
-import { every } from './timers'
 
 type Handler = (payload: Record<string, unknown>) => Promise<void> | void
 const handlers = new Map<string, Handler>()
 const MAX_ATTEMPTS = 5
+const BASE_DELAY_MS = 1_500
+const MAX_DELAY_MS = 15_000
+const BACKOFF_FACTOR = 1.6
 
 export const registerJob = (kind: string, h: Handler) => handlers.set(kind, h)
+
+let started = false
+let timer: ReturnType<typeof setTimeout> | null = null
+let currentDelayMs = BASE_DELAY_MS
+
+function scheduleNext(ms: number) {
+  if (timer) clearTimeout(timer)
+  if (!started) return
+  timer = setTimeout(() => {
+    void loop()
+  }, Math.max(0, ms))
+  timer.unref?.()
+}
+
+/** Wakes the in-process worker queue so newly enqueued jobs run immediately in dev/standalone mode. */
+export function wakeQueue(inMs = 0) {
+  if (!started) return
+  currentDelayMs = BASE_DELAY_MS
+  scheduleNext(inMs)
+}
 
 /** Enqueue once per unique key. Re-enqueueing an existing key is a no-op (idempotency). */
 export async function enqueue(uniq: string, kind: string, payload: Record<string, unknown>, delayMs = 0) {
   await run('INSERT OR IGNORE INTO jobs(uniq, kind, payload, run_at, created_at) VALUES (?,?,?,?,?)', uniq, kind, JSON.stringify(payload), now() + delayMs, now())
+  if (delayMs <= 0) wakeQueue(0)
+  else if (started && delayMs < currentDelayMs) scheduleNext(delayMs)
 }
 
 /** Puts a dead-lettered job back in the queue (used once when a deposit finalizes after an earlier attempt gave up). */
 export async function reviveDead(uniq: string) {
   await run("UPDATE jobs SET status='queued', attempts=0, run_at=? WHERE uniq=? AND status='dead'", now(), uniq)
+  wakeQueue(0)
 }
 
 let busy = false
-export async function tick() {
-  if (busy) return
+export async function tick(): Promise<number> {
+  if (busy) return 0
   busy = true
   try {
     const due = await all<{ id: number; kind: string; payload: string; attempts: number }>(
@@ -45,13 +70,38 @@ export async function tick() {
         }
       }
     }
+    return due.length
   } finally {
     busy = false
   }
 }
 
+async function loop() {
+  timer = null
+  if (!started) return
+  let processed = 0
+  try {
+    processed = await tick()
+  } catch (err) {
+    console.error('[queue]', err)
+  }
+  if (!started) return
+  currentDelayMs = processed >= 1 ? BASE_DELAY_MS : Math.min(MAX_DELAY_MS, Math.round(currentDelayMs * BACKOFF_FACTOR))
+  scheduleNext(currentDelayMs)
+}
+
 export async function startQueue() {
   // Jobs interrupted by a restart are put back in the queue.
   await run("UPDATE jobs SET status='queued' WHERE status='running'")
-  every('queue', 500, tick)
+  started = true
+  currentDelayMs = BASE_DELAY_MS
+  scheduleNext(0)
+}
+
+export function stopQueue() {
+  started = false
+  if (timer) {
+    clearTimeout(timer)
+    timer = null
+  }
 }

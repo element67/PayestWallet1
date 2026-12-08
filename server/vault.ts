@@ -21,7 +21,7 @@ type Family = 'evm' | 'solana' | 'bitcoin'
 export const ADDRESS_CHECK: Record<Family, (addr: string) => boolean> = {
   evm: (a) => isAddress(a),
   solana: (a) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a),
-  bitcoin: (a) => /^(bc1|tb1)[a-z0-9]{25,62}$|^[13mn2][a-km-zA-HJ-NP-Z1-9]{25,40}$/.test(a),
+  bitcoin: (a) => /^(?:(?:bc1|tb1)[02-9ac-hj-np-z]{25,62}|(?:BC1|TB1)[02-9AC-HJ-NP-Z]{25,62}|[13mn2][a-km-zA-HJ-NP-Z1-9]{25,40})$/.test(a),
 }
 
 /** The chain families a token can be sent on, read from the exchange assets and the active token registry (never a hardcoded symbol list). */

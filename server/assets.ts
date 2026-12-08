@@ -28,10 +28,10 @@ const NGN = (n: number) => String(BigInt(n) * 100n)
 export async function seedAssets() {
   const t = now()
   const rows: Array<[string, string, string, string, string | null, number, string, number, number, number, number]> = [
-    ['USDC', 'USD Coin', 'arc-testnet', 'erc20', CONFIG.arc.usdcAddress, CONFIG.arc.usdcDecimals, 'live', 1520, 1480, 1_000, 5_000_000],
-    ['USDT', 'Tether USD', 'ethereum-sepolia', 'erc20', null, 6, 'simulated', 1525, 1478, 1_000, 5_000_000],
-    ['BTC', 'Bitcoin', 'bitcoin-testnet', 'native', null, 8, 'simulated', 150_000_000, 148_000_000, 5_000, 20_000_000],
-    ['SOL', 'Solana', 'solana-devnet', 'native', null, 9, 'simulated', 230_000, 226_000, 1_000, 10_000_000],
+    ['USDC', 'USD Coin', 'arc', 'erc20', CONFIG.arc.usdcAddress, CONFIG.arc.usdcDecimals, 'live', 1520, 1480, 1_000, 5_000_000],
+    ['USDT', 'Tether USD', 'ethereum', 'erc20', '0xdAC17F958D2ee523a2206206994597C13D831ec7', 6, 'simulated', 1525, 1478, 1_000, 5_000_000],
+    ['BTC', 'Bitcoin', 'bitcoin', 'native', null, 8, 'simulated', 150_000_000, 148_000_000, 5_000, 20_000_000],
+    ['SOL', 'Solana', 'solana', 'native', null, 9, 'simulated', 230_000, 226_000, 1_000, 10_000_000],
   ]
   for (const [symbol, name, chain, kind, contract, decimals, monitoring, buy, sell, min, max] of rows) {
     await run(

@@ -10,11 +10,12 @@ import { HttpError, type User } from '../auth'
 import { all, alert, audit, get, notify, now, run, setting, uid } from '../db'
 import { fromUnits, toUnits } from '../money'
 import { scrub } from '../rpc'
+import { KEYS, safeEqual } from '../security'
 import { evmBroadcastUrl, evmChain, evmClient, readBalance } from './chains'
 import { tradeChains } from '../trade/chains'
 import { EXTRA_DECIMALS } from './history'
 import { ensureWallet, withEvmAccount, type WalletAddresses } from './keys'
-import { ASSETS, UNAVAILABLE, getAssetDef, getNetwork, verifiedTokens, type AssetDef, type NetworkDef } from './networks'
+import { ASSETS, NETWORKS, UNAVAILABLE, getAssetDef, getNetwork, verifiedTokens, type AssetDef, type NetworkDef } from './networks'
 
 export const addressForNetwork = (net: NetworkDef, a: WalletAddresses) => (net.family === 'evm' ? a.evm : net.family === 'solana' ? a.solana : a.bitcoin)
 
@@ -142,7 +143,7 @@ async function buildPortfolio(userId: string) {
 }
 
 export async function networksView(addrs: WalletAddresses) {
-  return await Promise.all(['arc-testnet', 'ethereum-sepolia', 'base-sepolia', 'solana-devnet', 'bitcoin-testnet'].map(async (id) => {
+  return await Promise.all(NETWORKS.map((n) => n.id).map(async (id) => {
     const n = getNetwork(id) as NetworkDef
     const m = await get<{ status: string; head_block: number | null; error: string | null; last_poll_at: number | null }>('SELECT * FROM monitor_state WHERE chain=?', `wallet:${id}`)
     return {
@@ -166,7 +167,7 @@ async function sentToday(userId: string, symbol: string): Promise<bigint> {
 export interface SendInput { networkId: string; assetKey: string; to: string; amount: string }
 
 const tokenSig = (u: string, i: SendInput, amountRaw: bigint, exp: number) =>
-  createHmac('sha256', CONFIG.walletMasterKey).update(JSON.stringify([u, i.networkId, i.assetKey, i.to.toLowerCase(), amountRaw.toString(), exp])).digest('base64url')
+  createHmac('sha256', KEYS.quoteHmac).update(JSON.stringify([u, i.networkId, i.assetKey, i.to.toLowerCase(), amountRaw.toString(), exp])).digest('base64url')
 
 async function evaluate(user: User, input: SendInput) {
   const net = getNetwork(input.networkId)
@@ -206,7 +207,7 @@ async function evaluate(user: User, input: SendInput) {
   }
   const perGas = gasPrice?.maxFeePerGas ?? (await client.getGasPrice())
   const feeWei = gas * perGas
-  const sameGasPool = net.id === 'arc-testnet' // Arc gas is native USDC: the same pool as the USDC token balance
+  const sameGasPool = net.id === 'arc' // Arc gas is native USDC: the same pool as the USDC token balance
   const feeSymbol = net.nativeSymbol
   const feeDecimals = net.nativeDecimals
   // Balance needed on the asset itself, and on the gas asset.
@@ -278,7 +279,7 @@ export async function executeSend(user: User, input: SendInput, confirmToken: st
   if (existing) return txView(existing)
   if (expiresAt < now()) throw new HttpError(410, 'This confirmation expired. Review the details again.')
   const probe = toUnits(input.amount, getAssetDef(input.assetKey)?.decimals ?? 18)
-  if (tokenSig(user.id, input, probe, expiresAt) !== confirmToken) throw new HttpError(400, 'The transfer details changed after confirmation. Review them again.')
+  if (!safeEqual(tokenSig(user.id, input, probe, expiresAt), confirmToken)) throw new HttpError(400, 'The transfer details changed after confirmation. Review them again.')
 
   return serial(user.id, async () => {
     const e = await evaluate(user, input)
@@ -323,12 +324,12 @@ export async function recordSimulated(user: User, kind: 'unverified_token' | 'fa
   const addrs = await ensureWallet(user.id)
   const id = uid('wtx')
   const hash = `sim:0x${uid('h')}${uid('h')}`.slice(0, 66)
-  const base = [id, user.id, 'ethereum-sepolia', hash, now(), now(), now()]
+  const base = [id, user.id, 'ethereum', hash, now(), now(), now()]
   if (kind === 'unverified_token') {
     await run(
       `INSERT INTO wallet_txs(id,user_id,network,token_ref,symbol,type,amount,from_addr,to_addr,tx_hash,status,verdict,risk_score,risk_flags,note,detected_at,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      id, user.id, 'ethereum-sepolia', '0x000000000000000000000000000000000000dEaD', 'FAKEUSDC', 'received', '1000000000000000000', '0x000000000000000000000000000000000000bEEF', addrs.evm, hash, 'confirmed', 'unverified_token', 90, '["unverified_token"]', 'SIMULATED event (development preview)', base[4], base[5], base[6],
+      id, user.id, 'ethereum', '0x000000000000000000000000000000000000dEaD', 'FAKEUSDC', 'received', '1000000000000000000', '0x000000000000000000000000000000000000bEEF', addrs.evm, hash, 'confirmed', 'unverified_token', 90, '["unverified_token"]', 'SIMULATED event (development preview)', base[4], base[5], base[6],
     )
     await walletDecision('verify', 'REJECT (simulated): token is not in the verified catalog', { txId: id, score: 90, reasons: ['unverified_token', 'simulated'] })
     await alert('warning', 'wallet_unverified_token', 'Unverified token received (SIMULATED)', 'Development preview test event. No real token was sent.', user.id)
@@ -337,7 +338,7 @@ export async function recordSimulated(user: User, kind: 'unverified_token' | 'fa
     await run(
       `INSERT INTO wallet_txs(id,user_id,network,asset_key,symbol,type,amount,from_addr,to_addr,tx_hash,status,verdict,note,detected_at,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      id, user.id, 'ethereum-sepolia', 'ETH@ethereum-sepolia', 'ETH', 'sent', '1000000000000000', addrs.evm, '0x000000000000000000000000000000000000bEEF', hash, 'failed', 'genuine', 'SIMULATED failure (development preview)', base[4], base[5], base[6],
+      id, user.id, 'ethereum', 'ETH@ethereum', 'ETH', 'sent', '1000000000000000', addrs.evm, '0x000000000000000000000000000000000000bEEF', hash, 'failed', 'genuine', 'SIMULATED failure (development preview)', base[4], base[5], base[6],
     )
     await walletDecision('monitor', 'Transaction failed (simulated)', { txId: id, score: 60, reasons: ['simulated'] })
     await alert('warning', 'wallet_tx_failed', 'Wallet transaction failed (SIMULATED)', 'Development preview test event.', user.id)

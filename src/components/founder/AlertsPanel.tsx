@@ -22,8 +22,8 @@ export function AlertsPanel() {
   const qc = useQueryClient()
   const [alertCount, setAlertCount] = useState(PAGE)
   const [logCount, setLogCount] = useState(PAGE)
-  const { data: alerts } = useQuery({ queryKey: ['admin-alerts'], queryFn: () => api<{ alerts: Alert[] }>('/api/admin/alerts').then((r) => r.alerts), refetchInterval: 4000 })
-  const { data: logs } = useQuery({ queryKey: ['admin-audit'], queryFn: () => api<{ logs: Log[] }>('/api/admin/audit').then((r) => r.logs), refetchInterval: 8000 })
+  const { data: alerts } = useQuery({ queryKey: ['admin-alerts'], queryFn: () => api<{ alerts: Alert[] }>('/api/admin/alerts').then((r) => r.alerts), refetchInterval: 30_000, refetchIntervalInBackground: false })
+  const { data: logs } = useQuery({ queryKey: ['admin-audit'], queryFn: () => api<{ logs: Log[] }>('/api/admin/audit').then((r) => r.logs), refetchInterval: 30_000, refetchIntervalInBackground: false })
   const resolve = useMutation({
     mutationFn: (id: number) => api(`/api/admin/alerts/${id}/resolve`, { method: 'POST' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-alerts'] }),

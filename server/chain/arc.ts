@@ -1,5 +1,5 @@
 /**
- * Live Arc Testnet monitor. Real RPC, no mocks.
+ * Live Arc Mainnet monitor. Real RPC, no mocks.
  *  1. Block scan: every ERC-20 Transfer(to = vault) from any token contract, so fake tokens are caught too.
  *  2. Broadcast hints: when a user reports a hash, the pending transaction is read straight from the
  *     node (before it is mined) and its ERC-20 transfer calldata is decoded.
@@ -7,15 +7,14 @@
 import { decodeFunctionData, erc20Abi, getAbiItem, isHash, type Hash } from 'viem'
 import { CONFIG } from '../config'
 import { arcClient, rpcViaProxy, scrub } from '../rpc'
-import { all, get, now, run, setting } from '../db'
+import { all, get, now, run } from '../db'
 import { ingest, markDropped, type Observation } from '../agent'
 import { setStatus } from '../orders'
 import { vaultAddressArc } from '../vault'
-import { every } from '../timers'
 import { confirmationsFor, lookup, registerMiss } from './receipts'
 
 const transferEvent = getAbiItem({ abi: erc20Abi, name: 'Transfer' })
-const CHAIN = 'arc-testnet'
+const CHAIN = 'arc'
 const MAX_RANGE = 100n
 const LOOKBACK = 10n
 
@@ -175,10 +174,42 @@ async function poll() {
   }
 }
 
+const ACTIVE_POLL_MS = 6_000
+const IDLE_POLL_MS = 30_000
+let arcStarted = false
+let arcTimer: ReturnType<typeof setTimeout> | null = null
+
+async function hasLiveOrders(): Promise<boolean> {
+  const row = await get<{ x: number }>(
+    "SELECT 1 x FROM orders WHERE mode='live' AND status IN ('awaiting_deposit','deposit_reported','detected','awaiting_finality') LIMIT 1",
+  )
+  return Boolean(row)
+}
+
+async function arcLoop() {
+  arcTimer = null
+  if (!arcStarted) return
+  await poll().catch((e: unknown) => console.error('[arc-monitor]', e))
+  if (!arcStarted) return
+  const active = await hasLiveOrders().catch(() => false)
+  arcTimer = setTimeout(() => {
+    void arcLoop()
+  }, active ? ACTIVE_POLL_MS : IDLE_POLL_MS)
+  arcTimer.unref?.()
+}
+
 export function startArcMonitor() {
-  void poll()
-  every('arc-monitor', 1000, poll)
-  void setting
+  if (arcStarted) return
+  arcStarted = true
+  void arcLoop()
+}
+
+export function stopArcMonitor() {
+  arcStarted = false
+  if (arcTimer) {
+    clearTimeout(arcTimer)
+    arcTimer = null
+  }
 }
 
 export const arcMonitorInfo = () => ({ rpc: rpcViaProxy() ? 'Arc Studio RPC proxy' : 'public RPC', chainId: CONFIG.arc.chainId })

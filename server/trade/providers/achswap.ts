@@ -12,8 +12,8 @@ import { providerJson } from '../http'
 import type { Approval, ExecResult, FeeLine, Provider, ProviderQuote, TradeRequest } from '../types'
 
 const BASE = 'https://trade.achswap.app/api/v1'
-/** AchRouteExecutorV2 on Arc mainnet, from AchSwap's developer docs. Override with ACHSWAP_EXECUTOR only if AchSwap publishes a new one. */
-const EXECUTOR = (process.env.ACHSWAP_EXECUTOR ?? '0xF69036De0e32566CfF7C79c29229D441cdE3e48E').toLowerCase() // arc-studio-allow-onchain-literal
+/** Verified AchRouteExecutorV2 on Arc mainnet, from AchSwap's developer docs. */
+const EXECUTOR = '0xF69036De0e32566CfF7C79c29229D441cdE3e48E'.toLowerCase() // arc-studio-allow-onchain-literal
 const ARC_MAINNET = 5042
 const ZERO = '0x0000000000000000000000000000000000000000'
 

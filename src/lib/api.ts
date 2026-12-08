@@ -1,8 +1,12 @@
-/** Typed client for the Payest Wallet backend. The session token lives in sessionStorage and is sent as a Bearer header. */
+/** Typed client for the Payest Wallet backend. Authentication uses `HttpOnly` same-origin cookies only. */
 
-const KEY = 'nb_session'
-export const getToken = () => sessionStorage.getItem(KEY)
-export const setToken = (t: string | null) => (t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY))
+export type Role = 'user' | 'support' | 'ops' | 'admin' | 'founder'
+export const ROLE_RANK: Record<Role, number> = { user: 0, support: 1, ops: 2, admin: 3, founder: 4 }
+
+export const hasMinRole = (role: Role | null | undefined, min: Role): boolean =>
+  Boolean(role && (ROLE_RANK[role] ?? 0) >= ROLE_RANK[min])
+
+export const isStaffRole = (role: Role | null | undefined): boolean => hasMinRole(role, 'support')
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data: Record<string, unknown> = {}) {
@@ -11,10 +15,10 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const token = getToken()
   const res = await fetch(path, {
     method: opts.method ?? 'GET',
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   })
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T
@@ -22,11 +26,48 @@ export async function api<T>(path: string, opts: { method?: string; body?: unkno
   return data
 }
 
-export interface PublicUser { id: string; email: string; name: string; role: 'user' | 'founder'; kycTier: number; devPreview: boolean; username?: string | null; phone?: string | null }
-export interface AppConfig {
-  devPreview: boolean; realMoney: boolean; realMoneyRequested: boolean; sandbox: boolean; chainId: number
-  usdcAddress: string; vaultConfigured: boolean; feeBps: number; paused: boolean
+export interface PublicUser {
+  id: string
+  email: string | null
+  name: string
+  role: Role
+  kycTier: number
+  devPreview: boolean
+  username?: string | null
+  phone?: string | null
 }
+
+export interface AuthIdentity {
+  id: string
+  provider: string
+  subject: string
+  email: string | null
+  createdAt: number
+}
+
+export interface IdentitiesResponse {
+  hasPassword: boolean
+  identities: AuthIdentity[]
+}
+
+export interface AppConfig {
+  devPreview: boolean
+  realMoney: boolean
+  paymentMode: 'SANDBOX'
+  mainnetIntegrations: boolean
+  sandbox: boolean
+  chainId: number
+  usdcAddress: string
+  vaultConfigured: boolean
+  feeBps: number
+  paused: boolean
+  auth: {
+    google: boolean
+    siwe: boolean
+    password: boolean
+  }
+}
+
 export interface Asset {
   symbol: string; name: string; chain: string; decimals: number; enabled: boolean; monitoring: 'live' | 'simulated'
   contract: string | null; buyRate: string; sellRate: string; minNgn: string; maxNgn: string; rateVersion: number; rateSource: string; updatedAt: number

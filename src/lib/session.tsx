@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, getToken, setToken, type AppConfig, type PublicUser } from './api'
+import { api, type AppConfig, type PublicUser } from './api'
+import { signOutFirebase } from './firebase'
 
 interface Ctx {
   user: PublicUser | null
   loading: boolean
   config: AppConfig | undefined
-  signIn: (token: string, user: PublicUser) => void
+  signIn: (user: PublicUser) => void
   signOut: () => Promise<void>
 }
 const SessionCtx = createContext<Ctx | null>(null)
@@ -14,36 +15,51 @@ const SessionCtx = createContext<Ctx | null>(null)
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient()
   const [user, setUser] = useState<PublicUser | null>(null)
-  const [booting, setBooting] = useState(Boolean(getToken()))
+  const [booting, setBooting] = useState(true)
 
   useEffect(() => {
-    if (!getToken()) return
+    let cancelled = false
     api<{ user: PublicUser }>('/api/me')
-      .then((r) => setUser(r.user))
-      .catch(() => setToken(null))
-      .finally(() => setBooting(false))
+      .then((r) => {
+        if (!cancelled) setUser(r.user)
+      })
+      .catch(() => {
+        if (!cancelled) setUser(null)
+      })
+      .finally(() => {
+        if (!cancelled) setBooting(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
-  // Rotate the session token every 20 minutes: the old one stops working as soon as the new one is issued.
+  // Rotate the HttpOnly session cookie every 20 minutes: the old session stops working immediately.
   useEffect(() => {
     if (!user) return
     const t = setInterval(() => {
-      api<{ token: string }>('/api/auth/rotate', { method: 'POST' }).then((r) => setToken(r.token)).catch(() => undefined)
+      api<{ ok: boolean }>('/api/auth/rotate', { method: 'POST' }).catch(() => undefined)
     }, 20 * 60_000)
     return () => clearInterval(t)
   }, [user])
 
-  const { data: config } = useQuery({ queryKey: ['config'], queryFn: () => api<AppConfig>('/api/config'), refetchInterval: 15000 })
+  const { data: config } = useQuery({
+    queryKey: ['config'],
+    queryFn: () => api<AppConfig>('/api/config'),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  })
 
-  const signIn = useCallback((token: string, u: PublicUser) => {
-    setToken(token)
+  const signIn = useCallback((u: PublicUser) => {
     qc.clear()
     setUser(u)
   }, [qc])
 
   const signOut = useCallback(async () => {
-    await api('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
-    setToken(null)
+    await Promise.all([
+      api('/api/auth/logout', { method: 'POST' }).catch(() => undefined),
+      signOutFirebase().catch(() => undefined),
+    ])
     qc.clear()
     setUser(null)
   }, [qc])

@@ -1,6 +1,7 @@
 /**
- * The whole API runs here, inside Next.js, on the Bun runtime. Routes are registered by importing @server/app; background
- * work (queue, chain monitors, agent) runs in the separate worker process (`bun run worker`), never in a request.
+ * The whole API runs here, inside Next.js, compatible with both Node.js and Bun runtimes. Routes are registered by
+ * importing @server/app; background work (queue, chain monitors, agent) runs in the separate worker process
+ * (`bun run worker`), never inside an HTTP request.
  */
 import type { NextRequest } from 'next/server'
 import { CONFIG } from '@server/config'

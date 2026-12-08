@@ -23,7 +23,7 @@ describe('NB-11 destination addresses follow the token registry, not a four-symb
     const t = now()
     for (const sym of ['DAI', 'LINK']) {
       await run('INSERT OR IGNORE INTO tokens(symbol,name,decimals,logo,is_active,popular,sort,created_at,updated_at) VALUES (?,?,18,?,1,0,1,?,?)', sym, sym, sym, t, t)
-      await run("INSERT OR IGNORE INTO token_networks(symbol,network_id,chain_id,is_testnet,contract,decimals,is_active,verified) VALUES (?,'ethereum-sepolia',11155111,1,?,18,1,1)", sym, evm)
+      await run("INSERT OR IGNORE INTO token_networks(symbol,network_id,chain_id,is_testnet,contract,decimals,is_active,verified) VALUES (?,'ethereum',1,0,?,18,1,1)", sym, evm)
     }
     expect(await validDestination('DAI', evm)).toBe(true)
     expect(await validDestination('LINK', evm)).toBe(true)
@@ -34,7 +34,9 @@ describe('NB-11 destination addresses follow the token registry, not a four-symb
     expect(await validDestination('USDC', 'So11111111111111111111111111111111111111112')).toBe(false)
     expect(await validDestination('SOL', 'So11111111111111111111111111111111111111112')).toBe(true)
     expect(await validDestination('SOL', evm)).toBe(false)
-    expect(await validDestination('BTC', 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx')).toBe(true)
+    expect(await validDestination('BTC', 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4')).toBe(true)
+    expect(await validDestination('BTC', '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa')).toBe(true)
+    expect(await validDestination('BTC', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy')).toBe(true)
   })
   test('an unknown token has no valid destination', async () => {
     expect(await validDestination('NOPE', evm)).toBe(false)

@@ -29,8 +29,8 @@ function Health({ label, ok, detail, href }: { label: string; ok: boolean | null
 
 /** One screen that answers "is everything fine right now?", with a way into every area. */
 export function Overview() {
-  const { data: o } = useQuery({ queryKey: ['admin-overview'], queryFn: () => api<Overview>('/api/admin/overview'), refetchInterval: 4000 })
-  const { data: alerts } = useQuery({ queryKey: ['admin-alerts'], queryFn: () => api<{ alerts: Alert[] }>('/api/admin/alerts').then((r) => r.alerts), refetchInterval: 6000 })
+  const { data: o } = useQuery({ queryKey: ['admin-overview'], queryFn: () => api<Overview>('/api/admin/overview'), refetchInterval: 30_000, refetchIntervalInBackground: false })
+  const { data: alerts } = useQuery({ queryKey: ['admin-alerts'], queryFn: () => api<{ alerts: Alert[] }>('/api/admin/alerts').then((r) => r.alerts), refetchInterval: 30_000, refetchIntervalInBackground: false })
   const { data: sys } = useSystemHealth()
   const { data: chain } = useOnchainActivity()
   if (!o) return <PanelSkeleton label="Loading overview" />
@@ -44,7 +44,12 @@ export function Overview() {
   return (
     <div className="space-y-5">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Health label="Ledger" ok={sys ? sys.ledger.ok : null} detail={sys ? (sys.ledger.ok ? `${sys.ledger.entries.toLocaleString()} entries, balanced` : `${sys.ledger.unbalanced + sys.ledger.mismatched} problems`) : 'Checking…'} href="/admin/ledger" />
+        <Health
+          label="Ledger"
+          ok={sys?.ledger ? sys.ledger.ok : null}
+          detail={!sys ? 'Checking…' : !sys.ledger ? `${sys.entriesCount.toLocaleString()} entries · not run yet` : sys.ledger.ok ? `${sys.ledger.entries.toLocaleString()} entries, balanced · ${ago(sys.ledger.checkedAt)}` : `${sys.ledger.unbalanced + sys.ledger.mismatched} problems`}
+          href="/admin/ledger"
+        />
         <Health label="Alerts" ok={critical === 0 && open.length < 5} detail={`${open.length} open${critical ? `, ${critical} critical` : ''}`} href="/admin/alerts" />
         <Health label="Queue and chains" ok={sys ? failedJobs === 0 && monitorsBad === 0 && sys.db.ok : null} detail={sys ? `${failedJobs} failed jobs, ${monitorsBad} monitors off` : 'Checking…'} href="/admin/system" />
         <Health label="Platform" ok={sys ? !sys.platform.paused : null} detail={sys ? (sys.platform.paused ? 'Paused: customers are blocked' : 'Running') : 'Checking…'} href="/admin/limits" />

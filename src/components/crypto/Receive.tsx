@@ -1,6 +1,5 @@
 import { NetworkIcon } from '../NetworkIcon'
 import { useState, type ReactNode } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
 import { QRCodeSVG } from 'qrcode.react'
 import { Check, ChevronDown, Copy, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
@@ -55,29 +54,24 @@ function ReceiveRow({ id, icon, title, network, value, preview, warning, expande
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            id={`recv-${id}`} initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0 }} className="overflow-hidden"
-          >
-            <div className="px-4 pb-5 pt-1 text-center">
-              {qr && (
-                <div className="mx-auto w-fit rounded-3xl border-3 border-outline bg-paper p-3">
-                  <QRCodeSVG value={value} size={176} level="M" />
-                </div>
-              )}
-              {children}
-              <div className="mono mt-3 break-all rounded-2xl bg-muted px-3 py-2.5 text-xs" data-testid={`address-${id}`}>{value}</div>
-              {explorer && (
-                <a href={explorer} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold underline">
-                  <ExternalLink size={13} /> View on explorer
-                </a>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {expanded && (
+        <div id={`recv-${id}`} className="overflow-hidden">
+          <div className="px-4 pb-5 pt-1 text-center">
+            {qr && (
+              <div className="mx-auto w-fit rounded-3xl border-3 border-outline bg-paper p-3">
+                <QRCodeSVG value={value} size={176} level="M" />
+              </div>
+            )}
+            {children}
+            <div className="mono mt-3 break-all rounded-2xl bg-muted px-3 py-2.5 text-xs" data-testid={`address-${id}`}>{value}</div>
+            {explorer && (
+              <a href={explorer} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold underline">
+                <ExternalLink size={13} /> View on explorer
+              </a>
+            )}
+          </div>
+        </div>
+      )}
     </li>
   )
 }

@@ -8,13 +8,17 @@ import { Sheet } from '../naira/Sheet'
 import { Badge, Button, Card, Field } from '../ui'
 
 interface Settings {
-  mode: 'testnet' | 'mainnet'; feeBps: number; feeWallet: string; maxFeeBps: number
-  providers: Record<'circle' | 'lifi' | 'achswap', { configured: boolean; keyed: boolean }>
+  mode: 'testnet' | 'mainnet'
+  feeBps: number
+  feeWallet: string
+  maxFeeBps: number
+  mainnetAllowed?: boolean
+  providers: Record<'circle' | 'lifi' | 'achswap' | 'uniswap', { configured: boolean; keyed: boolean }>
 }
 
-const NAMES = { circle: 'Circle App Kit', lifi: 'LI.FI', achswap: 'AchSwap' } as const
+const NAMES = { circle: 'Circle App Kit', lifi: 'LI.FI', achswap: 'AchSwap', uniswap: 'Uniswap' } as const
 
-/** The founder's controls for the swap and bridge module: testnet or mainnet (with a confirmation), the service fee, and which providers are set up. */
+/** The admin controls for the swap and bridge module: testnet or mainnet (with a confirmation), the service fee, and which providers are set up. */
 export function TradeSettings() {
   const qc = useQueryClient()
   const { data } = useQuery({ queryKey: ['trade-settings'], queryFn: () => api<Settings>('/api/admin/trade-settings') })
@@ -32,6 +36,7 @@ export function TradeSettings() {
   const feeBps = Math.round(Number(pct) * 100)
   const validFee = Number.isFinite(feeBps) && feeBps >= 0 && feeBps <= data.maxFeeBps
   const next = data.mode === 'mainnet' ? 'testnet' : 'mainnet'
+  const blockMainnet = data.mode === 'testnet' && data.mainnetAllowed === false
 
   return (
     <Card className="space-y-5 p-5">
@@ -39,10 +44,15 @@ export function TradeSettings() {
         <div>
           <h3 className="font-extrabold">Swap and bridge network</h3>
           <p className="text-sm text-subtle">Testnet uses test tokens. Mainnet uses real funds and switches on LI.FI and AchSwap.</p>
+          {blockMainnet && (
+            <p className="mt-1 text-xs font-medium text-warn">Mainnet switching is disabled by server policy. Set ENABLE_MAINNET_INTEGRATIONS=true to allow it.</p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Badge kind={data.mode === 'mainnet' ? 'warn' : 'info'}>{data.mode === 'mainnet' ? 'Mainnet' : 'Testnet'}</Badge>
-          <Button variant="soft" onClick={() => setConfirm(next)}>{data.mode === 'mainnet' ? 'Switch to testnet' : 'Switch to mainnet'}</Button>
+          <Button variant="soft" disabled={blockMainnet} onClick={() => setConfirm(next)}>
+            {data.mode === 'mainnet' ? 'Switch to testnet' : 'Switch to mainnet'}
+          </Button>
         </div>
       </div>
 
@@ -54,9 +64,16 @@ export function TradeSettings() {
       <Button disabled={!validFee || (bps === null && wallet === null)} loading={save.isPending} onClick={() => save.mutate({ feeBps, feeWallet: wallet ?? data.feeWallet })}>Save fee</Button>
 
       <div className="flex flex-wrap gap-2 text-sm">
-        {(Object.keys(NAMES) as (keyof typeof NAMES)[]).map((k) => (
-          <span key={k} className="inline-flex items-center gap-1.5"><b>{NAMES[k]}</b><Badge kind={data.providers[k].configured ? 'good' : 'warn'}>{data.providers[k].configured ? (data.providers[k].keyed ? 'key set' : 'ready') : 'key missing'}</Badge></span>
-        ))}
+        {(Object.keys(NAMES) as (keyof typeof NAMES)[]).map((k) => {
+          const st = data.providers[k]
+          if (!st) return null
+          return (
+            <span key={k} className="inline-flex items-center gap-1.5">
+              <b>{NAMES[k]}</b>
+              <Badge kind={st.configured ? 'good' : 'warn'}>{st.configured ? (st.keyed ? 'key set' : 'ready') : 'key missing'}</Badge>
+            </span>
+          )
+        })}
       </div>
 
       <Sheet open={confirm !== null} onClose={() => setConfirm(null)} title={confirm === 'mainnet' ? 'Switch to mainnet?' : 'Switch to testnet?'}>

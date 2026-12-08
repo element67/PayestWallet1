@@ -28,7 +28,7 @@ export const KIND_LABEL: Record<HeldPayout['kind'], string> = {
 }
 
 export const useHolds = () =>
-  useQuery({ queryKey: ['holds'], queryFn: () => api<{ holds: HeldPayout[] }>('/api/holds').then((r) => r.holds), refetchInterval: 15_000 })
+  useQuery({ queryKey: ['holds'], queryFn: () => api<{ holds: HeldPayout[] }>('/api/holds').then((r) => r.holds), refetchInterval: 30_000, refetchIntervalInBackground: false })
 
 /** "in 42 min" / "in 3 h" for a future time. */
 export function untilText(ms: number) {

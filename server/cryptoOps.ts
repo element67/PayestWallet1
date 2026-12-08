@@ -17,7 +17,7 @@ import { orderView } from './views'
 import { assertOperational, ensureNairaWallet, verifyPin } from './naira/wallet'
 import { assertOrderConfirmed } from './orderGuards'
 import { ensureWallet } from './wallet/keys'
-import { ASSETS, NETWORKS, UNAVAILABLE, getAssetDef, getNetwork } from './wallet/networks'
+import { UNAVAILABLE, getAssetDef, getNetwork } from './wallet/networks'
 import { addressForNetwork, assetRows, needsSync, portfolio, syncUser } from './wallet/service'
 
 const idem = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'A valid idempotency key is required')
@@ -276,36 +276,6 @@ route('POST', '/api/crypto/swap', 'user', async (c) => {
   }
 }, [10, 60_000])
 
-/* ---------------- bridge ---------------- */
-
-route('POST', '/api/crypto/bridge', 'user', async (c) => {
-  const b = body(c, z.object({
-    symbol, fromNetwork: z.string().max(40), toNetwork: z.string().max(40), amount: amountStr, idempotencyKey: idem,
-  }))
-  const userId = c.user.id
-  const from = getNetwork(b.fromNetwork), to = getNetwork(b.toNetwork)
-  if (!from || !to) throw new HttpError(400, 'Choose supported networks')
-  if (from.id === to.id) throw new HttpError(400, 'Choose two different networks')
-  const src = ASSETS.find((a) => a.symbol === b.symbol && a.network === from.id)
-  const dst = ASSETS.find((a) => a.symbol === b.symbol && a.network === to.id)
-  if (!src || !dst) throw new HttpError(400, `${b.symbol} is not available on both ${from.name} and ${to.name}`)
-  const amt = toUnits(b.amount, src.decimals)
-  if (amt <= 0n) throw new HttpError(400, 'Enter an amount above zero')
-  const op = await createOp(userId, {
-    kind: 'bridge', status: 'failed', asset: b.symbol, amount: amt, idem: b.idempotencyKey,
-    reason: 'No bridge provider is connected yet, so nothing was moved. Your balance is unchanged.',
-    meta: { fromNetwork: from.id, toNetwork: to.id, fromName: from.name, toName: to.name },
-  })
-  await audit(userId, 'crypto.bridge_rejected', op.id, undefined, { from: from.id, to: to.id })
-  return { op: await opView(op) }
-}, [10, 60_000])
-
-route('GET', '/api/crypto/bridge/options', 'user', () => ({
-  networks: NETWORKS.map((n) => ({ id: n.id, name: n.name })),
-  assets: ASSETS.map((a) => ({ symbol: a.symbol, network: a.network })),
-  providerConnected: false,
-}))
-
 /* ---------------- records ---------------- */
 
 route('GET', '/api/crypto/ops', 'user', async (c) => {
@@ -313,7 +283,7 @@ route('GET', '/api/crypto/ops', 'user', async (c) => {
   const rows = kind && /^[a-z0-9]{2,10}$/.test(kind)
     ? await all<OpRow>('SELECT * FROM crypto_ops WHERE user_id=? AND kind=? ORDER BY created_at DESC LIMIT 100', c.user.id, kind)
     : await all<OpRow>('SELECT * FROM crypto_ops WHERE user_id=? ORDER BY created_at DESC LIMIT 100', c.user.id)
-  return { ops: rows.map(opView) }
+  return { ops: await Promise.all(rows.map(opView)) }
 }, [90, 60_000])
 
 route('GET', '/api/crypto/ops/:id', 'user', async (c) => {

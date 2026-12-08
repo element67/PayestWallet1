@@ -1,24 +1,21 @@
 /**
  * wagmi configuration
- * Built with Arc Studio — https://studio.arc.io
  */
 
 import { http, createConfig } from 'wagmi'
-import { mainnet } from 'wagmi/chains'
-import { arcTestnet, baseSepolia, sepolia } from 'viem/chains'
+import { arbitrum, base, mainnet, optimism, polygon } from 'viem/chains'
 import { injected } from 'wagmi/connectors'
-import { registerChain } from './tracing'
-
-// Pre-register chain RPC URLs so trace events show correct chain names immediately
-registerChain(arcTestnet.id, arcTestnet.rpcUrls.default.http[0])
+import { arcMainnet } from './lib/arcChain'
 
 export const config = createConfig({
-  chains: [arcTestnet, baseSepolia, sepolia, mainnet], // mainnet needed for ENS resolution
+  chains: [arcMainnet, mainnet, base, arbitrum, optimism, polygon],
   connectors: [injected()],
   transports: {
-    [arcTestnet.id]: http(),
-    [baseSepolia.id]: http(),
-    [sepolia.id]: http(),
-    [mainnet.id]: http(), // ENS resolution uses mainnet
+    [arcMainnet.id]: http(),
+    [mainnet.id]: http(),
+    [base.id]: http(),
+    [arbitrum.id]: http(),
+    [optimism.id]: http(),
+    [polygon.id]: http(),
   },
 })
